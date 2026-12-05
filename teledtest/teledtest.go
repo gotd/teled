@@ -11,6 +11,13 @@
 //	    _, err := api.HelpGetConfig(ctx)
 //	    return err
 //	})
+//
+// NewMemory runs the server with all state in memory, no container needed,
+// which suits tests of many accounts: SignUpMany registers them and returns
+// their sessions. Faults make the server misbehave the way Telegram does
+// (flood waits, freezes, bans, revoked sessions, slow or lost answers), and
+// a Proxy is what a group of accounts connects through and loses together.
+// e2e/fleet_test.go runs gotd's fleet.Manager on all of it.
 package teledtest
 
 import (
@@ -34,6 +41,7 @@ import (
 	"github.com/gotd/td/telegram/dcs"
 	"github.com/gotd/td/tg"
 
+	"github.com/gotd/teled/faults"
 	"github.com/gotd/teled/internal/db"
 	"github.com/gotd/teled/internal/objstore"
 	"github.com/gotd/teled/internal/obs"
@@ -53,8 +61,19 @@ type Server struct {
 	// Keys are the server public keys, for telegram.Options.PublicKeys.
 	Keys []telegram.PublicKey
 
-	tb   testing.TB
-	pool *pgxpool.Pool
+	tb     testing.TB
+	pool   *pgxpool.Pool
+	faults *faults.Faults
+}
+
+// Options of a test server.
+type Options struct {
+	// Memory keeps all state in memory instead of a PostgreSQL container:
+	// it starts at once and runs anywhere, for tests with many accounts.
+	Memory bool
+	// Faults make the server misbehave on purpose. Defaults to faults with
+	// none set, see Server.Faults.
+	Faults *faults.Faults
 }
 
 // New starts a teled server backed by a throwaway PostgreSQL container and
@@ -63,20 +82,44 @@ type Server struct {
 func New(tb testing.TB) *Server {
 	tb.Helper()
 
+	return NewWithOptions(tb, Options{})
+}
+
+// NewMemory starts a teled server that keeps all state in memory.
+func NewMemory(tb testing.TB) *Server {
+	tb.Helper()
+
+	return NewWithOptions(tb, Options{Memory: true})
+}
+
+// NewWithOptions starts a teled server with options.
+func NewWithOptions(tb testing.TB, opts Options) *Server {
+	tb.Helper()
+
 	ctx, cancel := context.WithCancel(context.Background())
 	tb.Cleanup(cancel)
 
-	dsn := pgtest.New(tb) // skips the test when containers are unavailable.
-	if err := server.Migrate(dsn); err != nil {
-		tb.Fatalf("teledtest: migrate: %v", err)
+	if opts.Faults == nil {
+		opts.Faults = faults.New()
 	}
 
-	pool, err := db.Open(ctx, dsn, obs.Providers{})
-	if err != nil {
-		tb.Fatalf("teledtest: open db: %v", err)
-	}
+	var pool *pgxpool.Pool
 
-	tb.Cleanup(pool.Close)
+	if !opts.Memory {
+		dsn := pgtest.New(tb) // skips the test when containers are unavailable.
+		if err := server.Migrate(dsn); err != nil {
+			tb.Fatalf("teledtest: migrate: %v", err)
+		}
+
+		p, err := db.Open(ctx, dsn, obs.Providers{})
+		if err != nil {
+			tb.Fatalf("teledtest: open db: %v", err)
+		}
+
+		tb.Cleanup(p.Close)
+
+		pool = p
+	}
 
 	key, err := rsa.GenerateKey(rand.Reader, crypto.RSAKeyBits)
 	if err != nil {
@@ -101,6 +144,7 @@ func New(tb testing.TB) *Server {
 		Host:   addr.IP.String(),
 		Port:   addr.Port,
 		Logger: lg,
+		Faults: opts.Faults,
 	})
 
 	done := make(chan struct{})
@@ -123,35 +167,49 @@ func New(tb testing.TB) *Server {
 	})
 
 	return &Server{
-		DC:   dc,
-		Addr: addr,
-		Keys: []telegram.PublicKey{srv.Key()},
-		tb:   tb,
-		pool: pool,
+		DC:     dc,
+		Addr:   addr,
+		Keys:   []telegram.PublicKey{srv.Key()},
+		tb:     tb,
+		pool:   pool,
+		faults: opts.Faults,
 	}
 }
 
+// Faults returns the faults of the server, to make it misbehave.
+func (s *Server) Faults() *faults.Faults { return s.faults }
+
 // Pool returns the server's PostgreSQL pool, for tests that assert on stored
-// state directly.
+// state directly; nil for a server in memory.
 func (s *Server) Pool() *pgxpool.Pool { return s.pool }
 
 // Client builds a gotd client wired to this server. A nil storage uses a fresh
 // in-memory session.
 func (s *Server) Client(storage session.Storage) *telegram.Client {
+	return telegram.NewClient(telegram.TestAppID, telegram.TestAppHash, s.ClientOptions(storage))
+}
+
+// ClientOptions returns the options of a gotd client of this server, e.g.
+// for gotd's fleet.Manager. A nil storage uses a fresh in-memory session.
+func (s *Server) ClientOptions(storage session.Storage) telegram.Options {
+	return s.clientOptions(storage, s.Addr)
+}
+
+func (s *Server) clientOptions(storage session.Storage, addr *net.TCPAddr) telegram.Options {
 	if storage == nil {
 		storage = &session.StorageMemory{}
 	}
 
-	return telegram.NewClient(telegram.TestAppID, telegram.TestAppHash, telegram.Options{
+	return telegram.Options{
 		PublicKeys:     s.Keys,
 		DC:             s.DC,
-		DCList:         dcs.List{Options: []tg.DCOption{{ID: s.DC, IPAddress: s.Addr.IP.String(), Port: s.Addr.Port}}},
+		DCList:         dcs.List{Options: []tg.DCOption{{ID: s.DC, IPAddress: addr.IP.String(), Port: addr.Port}}},
 		Resolver:       dcs.Plain(dcs.PlainOptions{}),
 		NoUpdates:      true,
 		Logger:         logzap.New(zaptest.NewLogger(s.tb, zaptest.Level(zapcore.WarnLevel)).Named("client")),
 		SessionStorage: storage,
 		RetryInterval:  100 * time.Millisecond,
-	})
+	}
 }
 
 // Run connects a client (using storage, or a fresh in-memory session when nil),
