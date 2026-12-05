@@ -161,6 +161,13 @@ func (s *Server) handle(req *Request) error {
 		return err
 	}
 
+	if !s.registry.firstSeen(req.Session.ID, req.MsgID) {
+		// Sent again before its answer: it runs once, and the answer to
+		// the first copy is on its way.
+		log.For(s.log).Debug(req.RequestCtx, "Duplicate request", log.Int64("msg_id", req.MsgID))
+		return nil
+	}
+
 	if err := s.handler.OnMessage(s, req); err != nil {
 		var rpcErr *tgerr.Error
 		if errors.As(err, &rpcErr) {
