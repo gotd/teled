@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -19,9 +20,11 @@ import (
 
 	"github.com/gotd/td/session"
 	"github.com/gotd/td/telegram"
+	"github.com/gotd/td/telegram/dcs"
 	"github.com/gotd/td/telegram/fleet"
 	"github.com/gotd/td/telegram/fleet/fleethttp"
 	"github.com/gotd/td/tg"
+	"github.com/gotd/td/transport"
 
 	"github.com/gotd/teled/teledtest"
 )
@@ -73,8 +76,12 @@ func TestFleet(t *testing.T) {
 		proxies[g] = srv.Proxy()
 	}
 
-	accounts, err := srv.SignUpMany(ctx, n, 16)
+	// One more for a lazy account.
+	accounts, err := srv.SignUpMany(ctx, n+1, 16)
 	require.NoError(t, err)
+
+	// Connections through proxy-c after it comes back.
+	reconnects := &dialLog{}
 
 	ev := &fleetEvents{
 		lost:     map[string]fleet.Event{},
@@ -103,9 +110,17 @@ func TestFleet(t *testing.T) {
 		Store:         store,
 		Fleet:         f,
 		CheckInterval: -1,
+		IdleTimeout:   time.Second,
+		// A group connects at most 50 times a second: its accounts come
+		// back one after another, not all at once.
+		Limits: func(string) fleet.Limit { return fleet.Limit{Connects: connectsPerGroup} },
 		Options: func(s fleet.Spec) (telegram.Options, error) {
 			opts := proxies[s.Group].ClientOptions(nil)
+
 			opts.Logger = logzap.New(zap.NewNop())
+			if s.Group == "proxy-c" {
+				opts.Resolver = reconnects.wrap(opts.Resolver)
+			}
 
 			return opts, nil
 		},
@@ -143,9 +158,13 @@ func TestFleet(t *testing.T) {
 		data, err := (&session.Loader{Storage: a.Session}).Load(ctx)
 		require.NoError(t, err)
 
-		name := fmt.Sprintf("acc-%03d", i)
-		users[name] = a.User.ID
-		require.NoError(t, m.Import(ctx, fleet.Spec{Name: name, Group: groups[i%len(groups)]}, data))
+		spec := fleet.Spec{Name: fmt.Sprintf("acc-%03d", i), Group: groups[i%len(groups)]}
+		if i == n {
+			spec = fleet.Spec{Name: "lazy", Group: "proxy-a", Lazy: true}
+		}
+
+		users[spec.Name] = a.User.ID
+		require.NoError(t, m.Import(ctx, spec, data))
 	}
 
 	runCtx, stop := context.WithCancel(ctx)
@@ -263,8 +282,44 @@ func TestFleet(t *testing.T) {
 		}
 	}
 
+	var groupC int
+
+	for _, name := range m.Running() {
+		if a, _ := f.Lookup(name); a.Group() == "proxy-c" {
+			groupC++
+		}
+	}
+
+	reconnects.reset()
 	proxies["proxy-c"].Up()
 	eventually("proxy-c back", func() bool { return group("proxy-c").Connected() == 1 })
+
+	// The group came back at its budget, not at once.
+	dials, spread := reconnects.stats()
+	require.GreaterOrEqual(t, dials, groupC)
+
+	if groupC > 1 {
+		want := time.Duration(groupC-1) * time.Second / connectsPerGroup
+		require.GreaterOrEqual(t, spread, want*8/10, "%d reconnects", dials)
+	}
+
+	t.Logf("proxy-c: %d accounts reconnected over %s", groupC, spread.Round(time.Millisecond))
+
+	// A lazy account runs only while it is used.
+	require.NotContains(t, m.Running(), "lazy")
+	require.NoError(t, m.Do(ctx, "lazy", func(ctx context.Context, member *fleet.Member) error {
+		self, err := member.Telegram().Self(ctx)
+		if err != nil {
+			return err
+		}
+
+		require.Equal(t, users["lazy"], self.ID)
+
+		return nil
+	}))
+	require.Contains(t, m.Running(), "lazy")
+	eventually("lazy idle", func() bool { return !slices.Contains(m.Running(), "lazy") })
+	require.Equal(t, fleet.StateIdle, state("lazy"))
 
 	// The admin API sees the same.
 	api := httptest.NewServer(fleethttp.Handler(m, fleethttp.Options{MaxUnready: 0.5}))
@@ -291,4 +346,86 @@ func TestFleet(t *testing.T) {
 
 	// The flood waits were the faults' doing.
 	require.Positive(t, faults.Hits(users[flooded], "messages.getDialogs"))
+}
+
+// connectsPerGroup is the connect budget of a group in TestFleet.
+const connectsPerGroup = 50
+
+// dialLog records when the clients of a group connect.
+type dialLog struct {
+	mux   sync.Mutex
+	times []time.Time
+}
+
+func (d *dialLog) wrap(next dcs.Resolver) dcs.Resolver {
+	return loggedResolver{next: next, log: d}
+}
+
+func (d *dialLog) add() {
+	d.mux.Lock()
+	d.times = append(d.times, time.Now())
+	d.mux.Unlock()
+}
+
+func (d *dialLog) reset() {
+	d.mux.Lock()
+	d.times = nil
+	d.mux.Unlock()
+}
+
+// stats returns the number of connections and the time between the first
+// and the last.
+func (d *dialLog) stats() (int, time.Duration) {
+	d.mux.Lock()
+	defer d.mux.Unlock()
+
+	if len(d.times) == 0 {
+		return 0, 0
+	}
+
+	first, last := d.times[0], d.times[0]
+	for _, t := range d.times {
+		first, last = minTime(first, t), maxTime(last, t)
+	}
+
+	return len(d.times), last.Sub(first)
+}
+
+func minTime(a, b time.Time) time.Time {
+	if a.Before(b) {
+		return a
+	}
+
+	return b
+}
+
+func maxTime(a, b time.Time) time.Time {
+	if a.After(b) {
+		return a
+	}
+
+	return b
+}
+
+type loggedResolver struct {
+	next dcs.Resolver
+	log  *dialLog
+}
+
+func (r loggedResolver) Primary(ctx context.Context, dc int, list dcs.List) (transport.Conn, error) {
+	r.log.add()
+
+	return r.next.Primary(ctx, dc, list)
+}
+
+func (r loggedResolver) MediaOnly(ctx context.Context, dc int, list dcs.List) (transport.Conn, error) {
+	r.log.add()
+
+	return r.next.MediaOnly(ctx, dc, list)
+}
+
+func (r loggedResolver) CDN(ctx context.Context, dc int, list dcs.List) (transport.Conn, error) {
+	r.log.add()
+
+	return r.next.CDN(ctx, dc, list)
 }
