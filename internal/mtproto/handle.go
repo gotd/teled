@@ -63,7 +63,7 @@ func (s *Server) rpcHandle(ctx context.Context, c transport.Conn, b *bin.Buffer)
 		// Salt is a deterministic bit reinterpretation of the key id bytes;
 		// wraparound is intended, not an overflow bug.
 		salt := int64(binary.LittleEndian.Uint64(key.ID[:])) // #nosec G115
-		if err := s.sendSessionCreated(ctx, session, salt); err != nil {
+		if err := s.sendSessionCreated(ctx, session, msg.MessageID, salt); err != nil {
 			return err
 		}
 	}

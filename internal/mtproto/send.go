@@ -148,9 +148,12 @@ func (s *Server) SendFutureSalts(req *Request, salts ...mt.FutureSalt) error {
 }
 
 // sendSessionCreated notifies the client that a new session was created.
-func (s *Server) sendSessionCreated(ctx context.Context, k Session, serverSalt int64) error {
+// firstMsgID is the msg_id of the client's first message in the session:
+// the client sends again what it sent before it, as that went to a session
+// the server no longer has.
+func (s *Server) sendSessionCreated(ctx context.Context, k Session, firstMsgID, serverSalt int64) error {
 	if err := s.Send(ctx, k, proto.MessageFromServer, &mt.NewSessionCreated{
-		FirstMsgID: s.msgID.New(proto.MessageFromClient),
+		FirstMsgID: firstMsgID,
 		ServerSalt: serverSalt,
 	}); err != nil {
 		return errors.Wrap(err, "send new_session_created")
