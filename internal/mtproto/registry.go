@@ -14,6 +14,41 @@ import (
 type connection struct {
 	transport.Conn
 	sent atomic.Bool
+	// seen are the recent msg_ids of requests of the session.
+	seen *recentIDs
+}
+
+// recentIDs remembers the last msg_ids of a session, so that a request the
+// client sends again before it has an answer (gotd does after
+// RetryInterval without an ack) runs once, as on Telegram's servers.
+type recentIDs struct {
+	mux  sync.Mutex
+	ids  map[int64]struct{}
+	ring [recentIDsSize]int64
+	next int
+}
+
+const recentIDsSize = 512
+
+func newRecentIDs() *recentIDs {
+	return &recentIDs{ids: make(map[int64]struct{}, recentIDsSize)}
+}
+
+// add records id and reports whether it is new.
+func (r *recentIDs) add(id int64) bool {
+	r.mux.Lock()
+	defer r.mux.Unlock()
+
+	if _, ok := r.ids[id]; ok {
+		return false
+	}
+
+	delete(r.ids, r.ring[r.next])
+	r.ring[r.next] = id
+	r.next = (r.next + 1) % recentIDsSize
+	r.ids[id] = struct{}{}
+
+	return true
 }
 
 // sentCreated reports whether new_session_created was already sent, marking it
@@ -86,14 +121,34 @@ func (r *registry) createConnection(key int64, conn transport.Conn) *connection 
 
 	// Reuse only if the same transport still backs the session; a reconnect on a
 	// new transport replaces the stale entry (and re-sends new_session_created).
-	if v, ok := r.conns[key]; ok && v.Conn == conn {
-		return v
+	old, ok := r.conns[key]
+	if ok && old.Conn == conn {
+		return old
 	}
 
-	c := &connection{Conn: conn}
+	c := &connection{Conn: conn, seen: newRecentIDs()}
+	if ok {
+		// The same session on a new transport: requests sent again on it
+		// are still the same requests.
+		c.seen = old.seen
+	}
+
 	r.conns[key] = c
 
 	return c
+}
+
+// firstSeen reports whether the request msgID of the session is new.
+func (r *registry) firstSeen(session, msgID int64) bool {
+	r.connsMux.Lock()
+	c, ok := r.conns[session]
+	r.connsMux.Unlock()
+
+	if !ok || c.seen == nil {
+		return true
+	}
+
+	return c.seen.add(msgID)
 }
 
 // removeConn drops all session entries backed by conn (called on disconnect) so

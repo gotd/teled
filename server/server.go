@@ -21,6 +21,7 @@ import (
 	"github.com/gotd/td/transport"
 
 	"github.com/gotd/teled"
+	"github.com/gotd/teled/faults"
 	"github.com/gotd/teled/internal/db"
 	"github.com/gotd/teled/internal/mtproto"
 	"github.com/gotd/teled/internal/obs"
@@ -54,6 +55,9 @@ type Options struct {
 	// TracerProvider and MeterProvider instrument the server. Nil yields no-op.
 	TracerProvider trace.TracerProvider
 	MeterProvider  metric.MeterProvider
+	// Faults make requests fail on purpose: flood waits, freezes, bans.
+	// For tests of clients; leave nil otherwise.
+	Faults *faults.Faults
 }
 
 // Server is an embeddable teled Telegram server. Construct it with New and run
@@ -100,6 +104,7 @@ func New(key *rsa.PrivateKey, pool *pgxpool.Pool, store teled.ObjectStore, opts 
 	}
 
 	handler := rpc.New(log.Named(lg, "rpc"), database, store, opts.DC, opts.Host, opts.Port, providers)
+	handler.SetFaults(opts.Faults)
 	srv := mtproto.NewServer(mtproto.NewPrivateKey(key), mtproto.UnpackInvoke(handler), mtproto.ServerOptions{
 		DC:        opts.DC,
 		Logger:    log.Named(lg, "mtproto"),
