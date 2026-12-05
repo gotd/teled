@@ -81,11 +81,22 @@ func (s *Server) Serve(ctx context.Context, l transport.Listener) error {
 		for {
 			conn, err := l.Accept()
 			if err != nil {
-				if errors.Is(err, net.ErrClosed) {
+				if errors.Is(err, net.ErrClosed) || ctx.Err() != nil {
 					return nil
 				}
 
-				return errors.Wrap(err, "accept")
+				// The listener reads the transport tag in Accept: a client
+				// that hangs up before it (a dropped connection, a port
+				// scan) fails only its own connection, not the server.
+				log.For(s.log).Debug(ctx, "Accept failed", log.Error(err))
+
+				select {
+				case <-ctx.Done():
+					return nil
+				case <-time.After(acceptRetryDelay):
+				}
+
+				continue
 			}
 
 			grp.Go(func(ctx context.Context) error {
@@ -104,6 +115,9 @@ func (s *Server) Serve(ctx context.Context, l transport.Listener) error {
 
 	return grp.Wait()
 }
+
+// acceptRetryDelay keeps a listener that fails at once from spinning.
+const acceptRetryDelay = 5 * time.Millisecond
 
 // isClientGone reports whether err is an expected client disconnect.
 func isClientGone(err error) bool {
