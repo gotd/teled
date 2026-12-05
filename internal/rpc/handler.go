@@ -6,6 +6,8 @@ import (
 	"strings"
 	"time"
 
+	"go.opentelemetry.io/otel/trace"
+
 	"github.com/go-faster/errors"
 	"go.opentelemetry.io/otel/attribute"
 	"go.opentelemetry.io/otel/codes"
@@ -77,7 +79,13 @@ func (h *Handler) OnMessage(server *mtproto.Server, req *mtproto.Request) error 
 		}
 	}
 
-	ctx, span := h.obs.tracer.Start(ctx, method)
+	var opts []trace.SpanStartOption
+	if sc, ok := mtproto.MessageSpan(ctx); ok {
+		// The client's trace is the parent: keep the way to the message.
+		opts = append(opts, trace.WithLinks(trace.Link{SpanContext: sc}))
+	}
+
+	ctx, span := h.obs.tracer.Start(ctx, method, opts...)
 	defer span.End()
 
 	start := time.Now()

@@ -29,6 +29,8 @@ import (
 	"testing"
 	"time"
 
+	"go.opentelemetry.io/otel/trace"
+
 	"github.com/jackc/pgx/v5/pgxpool"
 	"go.uber.org/zap/zapcore"
 	"go.uber.org/zap/zaptest"
@@ -74,6 +76,9 @@ type Options struct {
 	// Faults make the server misbehave on purpose. Defaults to faults with
 	// none set, see Server.Faults.
 	Faults *faults.Faults
+	// TracerProvider traces the server, e.g. to check that a client's trace
+	// goes on in it (tgtrace). Optional.
+	TracerProvider trace.TracerProvider
 }
 
 // New starts a teled server backed by a throwaway PostgreSQL container and
@@ -145,6 +150,8 @@ func NewWithOptions(tb testing.TB, opts Options) *Server {
 		Port:   addr.Port,
 		Logger: lg,
 		Faults: opts.Faults,
+
+		TracerProvider: opts.TracerProvider,
 	})
 
 	done := make(chan struct{})
