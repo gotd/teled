@@ -3,6 +3,7 @@ package rpc
 
 import (
 	"context"
+	"strings"
 	"time"
 
 	"github.com/go-faster/errors"
@@ -16,6 +17,7 @@ import (
 	"github.com/gotd/td/tgerr"
 
 	"github.com/gotd/teled"
+	"github.com/gotd/teled/faults"
 	"github.com/gotd/teled/internal/mtproto"
 	"github.com/gotd/teled/internal/obs"
 )
@@ -34,7 +36,13 @@ type Handler struct {
 	dispatcher *tg.ServerDispatcher
 
 	obs observability
+
+	// faults make requests fail on purpose, for tests; nil in production.
+	faults *faults.Faults
 }
+
+// SetFaults makes the handler apply f to every request. Tests only.
+func (h *Handler) SetFaults(f *faults.Faults) { h.faults = f }
 
 // New builds a Handler and registers all supported RPCs. database and store may
 // be nil, in which case the corresponding RPCs return an error. providers
@@ -76,12 +84,23 @@ func (h *Handler) OnMessage(server *mtproto.Server, req *mtproto.Request) error 
 
 	// Register the session for push if it belongs to a logged-in user. Resolve
 	// temp (PFS) keys to their permanent key first, since the binding lives there.
+	var caller int64
+
 	if h.db != nil {
 		if keyID, err := h.effectiveKeyID(ctx, req.Session.AuthKey.ID); err == nil {
 			if userID, ok, err := h.db.SessionUserID(ctx, keyID); err == nil && ok {
 				h.sessions.track(userID, req.Session)
+				caller = userID
 			}
 		}
+	}
+
+	if f := h.faults.Apply(ctx, caller, methodName(method)); f.Drop {
+		span.SetStatus(codes.Error, "dropped by faults")
+		return nil
+	} else if f.Err != nil {
+		span.SetStatus(codes.Error, f.Err.Error())
+		return errors.Wrap(f.Err, "fault")
 	}
 
 	e, err := h.dispatcher.Handle(ctx, req.Buf)
@@ -106,6 +125,13 @@ func (h *Handler) OnMessage(server *mtproto.Server, req *mtproto.Request) error 
 	}
 
 	return server.SendResult(req, e)
+}
+
+// methodName returns the TL name of a type name of tg.TypesMap, without its
+// type id: "messages.sendMessage".
+func methodName(name string) string {
+	name, _, _ = strings.Cut(name, "#")
+	return name
 }
 
 // requireDB returns a NOT_IMPLEMENTED error when no database is configured.

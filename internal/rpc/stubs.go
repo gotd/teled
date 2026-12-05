@@ -37,10 +37,24 @@ func (h *Handler) helpGetNearestDC(context.Context) (*tg.NearestDC, error) {
 	}, nil
 }
 
-func (h *Handler) helpGetAppConfig(context.Context, int) (tg.HelpAppConfigClass, error) {
+func (h *Handler) helpGetAppConfig(ctx context.Context, _ int) (tg.HelpAppConfigClass, error) {
 	v, err := tljson.Decode(jx.DecodeStr(defaultAppConfig))
 	if err != nil {
 		return nil, errors.Wrap(err, "decode")
+	}
+
+	if h.faults != nil {
+		if u, err := h.requireCaller(ctx); err == nil {
+			if fr, ok := h.faults.FreezeState(u.ID); ok {
+				if obj, isObj := v.(*tg.JSONObject); isObj {
+					obj.Value = append(obj.Value,
+						tg.JSONObjectValue{Key: "freeze_since_date", Value: &tg.JSONNumber{Value: float64(fr.Since.Unix())}},
+						tg.JSONObjectValue{Key: "freeze_until_date", Value: &tg.JSONNumber{Value: float64(fr.Until.Unix())}},
+						tg.JSONObjectValue{Key: "freeze_appeal_url", Value: &tg.JSONString{Value: fr.AppealURL}},
+					)
+				}
+			}
+		}
 	}
 
 	return &tg.HelpAppConfig{Config: v}, nil
