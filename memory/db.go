@@ -69,6 +69,10 @@ type memMessage struct {
 	editDate    time.Time // zero when never edited
 	randomID    int64
 	mediaFileID int64 // 0 when text-only
+	entities    []byte
+	replyTo     int64 // global id of the replied message, 0 when none
+	fwdFrom     int64 // original sender of a forwarded message, 0 otherwise
+	fwdDate     time.Time
 	deleted     bool
 }
 
@@ -588,12 +592,13 @@ func (d *DB) refByGlobal(userID, globalID int64) (*memRef, bool) {
 
 // SendMessage persists a DM: the canonical message plus a per-account ref for
 // sender and recipient, each with its own local id, pts and log entry.
-func (d *DB) SendMessage(_ context.Context, fromID, peerID int64, text string, randomID, mediaFileID int64) (teled.SentMessage, error) {
+func (d *DB) SendMessage(_ context.Context, out teled.Outgoing) (teled.SentMessage, error) {
 	d.mu.Lock()
 	defer d.mu.Unlock()
 
 	var sent teled.SentMessage
 
+	fromID, peerID := out.FromID, out.PeerID
 	sent.SelfChat = fromID == peerID
 
 	d.msgSeq++
@@ -601,11 +606,19 @@ func (d *DB) SendMessage(_ context.Context, fromID, peerID int64, text string, r
 		globalID:    d.msgSeq,
 		from:        fromID,
 		peer:        peerID,
-		text:        text,
+		text:        out.Text,
 		date:        time.Now(),
-		randomID:    randomID,
-		mediaFileID: mediaFileID,
+		randomID:    out.RandomID,
+		mediaFileID: out.MediaFileID,
+		entities:    out.Entities,
+		fwdFrom:     out.FwdFromUserID,
+		fwdDate:     out.FwdDate,
 	}
+
+	if r, ok := d.refs[fromID][out.ReplyToLocalID]; ok && out.ReplyToLocalID != 0 {
+		m.replyTo = r.globalID
+	}
+
 	d.messages[m.globalID] = m
 	sent.GlobalID = m.globalID
 	sent.Date = m.date
@@ -645,6 +658,16 @@ func (d *DB) message(self int64, r *memRef, m *memMessage) teled.Message {
 		Date:       m.date,
 		EditDate:   m.editDate,
 		RandomID:   m.randomID,
+		Entities:   m.entities,
+
+		FwdFromUserID: m.fwdFrom,
+		FwdDate:       m.fwdDate,
+	}
+
+	if m.replyTo != 0 {
+		if rr, ok := d.refByGlobal(self, m.replyTo); ok {
+			msg.ReplyToLocalID = rr.localID
+		}
 	}
 
 	if m.mediaFileID != 0 {
@@ -846,8 +869,27 @@ func (d *DB) MessageByGlobal(_ context.Context, self, globalID int64) (teled.Mes
 	return d.message(self, r, m), true, nil
 }
 
+// MessageByLocal returns the caller's message by its local id, unless it was
+// deleted.
+func (d *DB) MessageByLocal(_ context.Context, self, localID int64) (teled.Message, bool, error) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+
+	r, ok := d.refs[self][localID]
+	if !ok {
+		return teled.Message{}, false, nil
+	}
+
+	m := d.messages[r.globalID]
+	if m == nil || m.deleted {
+		return teled.Message{}, false, nil
+	}
+
+	return d.message(self, r, m), true, nil
+}
+
 // EditMessage updates the text of a message the caller sent.
-func (d *DB) EditMessage(_ context.Context, self, localID int64, text string) (teled.EditResult, error) {
+func (d *DB) EditMessage(_ context.Context, self, localID int64, text string, entities []byte) (teled.EditResult, error) {
 	d.mu.Lock()
 	defer d.mu.Unlock()
 
@@ -862,8 +904,10 @@ func (d *DB) EditMessage(_ context.Context, self, localID int64, text string) (t
 	}
 
 	m.text = text
+	m.entities = entities
 	m.editDate = time.Now()
 	res := teled.EditResult{
+		GlobalID:    m.globalID,
 		SelfLocalID: localID,
 		Date:        m.date,
 		EditDate:    m.editDate,

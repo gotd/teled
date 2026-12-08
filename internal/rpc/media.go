@@ -97,27 +97,30 @@ func (h *Handler) messagesSendMedia(ctx context.Context, req *tg.MessagesSendMed
 		return nil, h.internal(ctx, "save file", err)
 	}
 
-	sent, err := h.db.SendMessage(ctx, caller.ID, peer.ID, req.Message, req.RandomID, file.ID)
+	entities, err := encodeEntities(req.Entities)
+	if err != nil {
+		return nil, tgerr.New(400, "ENTITY_BOUNDS_INVALID")
+	}
+
+	sent, err := h.db.SendMessage(ctx, teled.Outgoing{
+		FromID:         caller.ID,
+		PeerID:         peer.ID,
+		Text:           req.Message,
+		Entities:       entities,
+		RandomID:       req.RandomID,
+		MediaFileID:    file.ID,
+		ReplyToLocalID: replyToID(req.ReplyTo),
+	})
 	if err != nil {
 		return nil, h.internal(ctx, "send media message", err)
 	}
 
-	out := dmMessage(teled.Message{
-		LocalID: sent.SenderLocalID, FromUserID: caller.ID, PeerUserID: peer.ID,
-		Out: true, Text: req.Message, Date: sent.Date, Media: &file,
-	})
-
-	if !sent.SelfChat {
-		incoming := dmMessage(teled.Message{
-			LocalID: sent.RecipientLocalID, FromUserID: caller.ID, PeerUserID: caller.ID,
-			Out: false, Text: req.Message, Date: sent.Date, Media: &file,
-		})
-		h.push(ctx, peer.ID,
-			[]tg.UserClass{h.tgUser(caller, false), h.tgUser(peer, true)},
-			int(sent.Date.Unix()),
-			&tg.UpdateNewMessage{Message: incoming, Pts: sent.RecipientPts, PtsCount: 1},
-		)
+	out, err := h.view(ctx, caller.ID, sent.GlobalID)
+	if err != nil {
+		return nil, h.internal(ctx, "sent media message", err)
 	}
+
+	h.deliver(ctx, caller, peer, sent)
 
 	return &tg.Updates{
 		Updates: []tg.UpdateClass{

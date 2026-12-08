@@ -141,17 +141,21 @@ Per-account view of a conversation.
 Canonical message content (one row per logical message, shared by both
 participants of a DM).
 
-| Column         | Type        | Constraints                          |
-|----------------|-------------|--------------------------------------|
-| id             | BIGSERIAL   | PRIMARY KEY                          |
-| from_user_id   | BIGINT      | NOT NULL, FK → users(id)             |
-| peer_user_id   | BIGINT      | NOT NULL, FK → users(id)             |
-| date           | TIMESTAMPTZ | NOT NULL DEFAULT now()               |
-| text           | TEXT        | NOT NULL DEFAULT ''                  |
-| reply_to_msg   | BIGINT      | FK → messages(id)                    |
-| media_file_id  | BIGINT      | FK → files(id)                       |
-| edit_date      | TIMESTAMPTZ |                                      |
-| deleted        | BOOLEAN     | NOT NULL DEFAULT FALSE               |
+| Column             | Type        | Constraints                                  |
+|--------------------|-------------|----------------------------------------------|
+| global_id          | BIGSERIAL   | PRIMARY KEY                                  |
+| from_user_id       | BIGINT      | NOT NULL, FK → users(id)                     |
+| peer_user_id       | BIGINT      | NOT NULL, FK → users(id)                     |
+| text               | TEXT        | NOT NULL DEFAULT ''                          |
+| date               | TIMESTAMPTZ | NOT NULL DEFAULT now()                       |
+| edit_date          | TIMESTAMPTZ |                                              |
+| reply_to_global_id | BIGINT      | FK → messages(global_id) ON DELETE SET NULL  |
+| random_id          | BIGINT      | NOT NULL DEFAULT 0                           |
+| deleted            | BOOLEAN     | NOT NULL DEFAULT FALSE                       |
+| media_file_id      | BIGINT      | FK → files(id) ON DELETE SET NULL            |
+| entities           | BYTEA       | TL-encoded sender entities; NULL: detect     |
+| fwd_from_user_id   | BIGINT      | FK → users(id) ON DELETE SET NULL            |
+| fwd_date           | TIMESTAMPTZ | original date of a forwarded message         |
 
 ## message_refs
 

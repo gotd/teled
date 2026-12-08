@@ -6,6 +6,7 @@ import (
 
 	"github.com/go-faster/errors"
 
+	"github.com/gotd/td/bin"
 	"github.com/gotd/td/tg"
 	"github.com/gotd/td/tgerr"
 
@@ -151,7 +152,27 @@ func dmMessage(m teled.Message) *tg.Message {
 		msg.Media = photoMedia(*m.Media)
 	}
 
-	if ents := messageEntities(m.Text); len(ents) > 0 {
+	if m.ReplyToLocalID != 0 {
+		reply := &tg.MessageReplyHeader{ReplyToMsgID: int(m.ReplyToLocalID)}
+		reply.SetFlags()
+		msg.ReplyTo = reply
+	}
+
+	if m.FwdFromUserID != 0 {
+		fwd := tg.MessageFwdHeader{
+			FromID: &tg.PeerUser{UserID: m.FwdFromUserID},
+			Date:   int(m.FwdDate.Unix()),
+		}
+		fwd.SetFlags()
+		msg.SetFwdFrom(fwd)
+	}
+
+	ents := decodeEntities(m.Entities)
+	if m.Entities == nil {
+		ents = messageEntities(m.Text)
+	}
+
+	if len(ents) > 0 {
 		msg.Entities = ents
 	}
 
@@ -175,4 +196,56 @@ func (h *Handler) bindCaller(ctx context.Context, userID int64) error {
 	}
 
 	return h.db.BindSession(ctx, keyID, userID)
+}
+
+// encodeEntities TL-encodes the sender's formatting for storage. No entities
+// encode to nil, so the text is scanned for links and mentions instead.
+func encodeEntities(ents []tg.MessageEntityClass) ([]byte, error) {
+	if len(ents) == 0 {
+		return nil, nil
+	}
+
+	var b bin.Buffer
+
+	b.PutVectorHeader(len(ents))
+
+	for _, e := range ents {
+		if e == nil {
+			return nil, errors.New("nil entity")
+		}
+
+		if err := e.Encode(&b); err != nil {
+			return nil, errors.Wrap(err, "encode entity")
+		}
+	}
+
+	return b.Raw(), nil
+}
+
+// decodeEntities is the inverse of encodeEntities. Stored data that does not
+// decode yields no entities: formatting is not worth failing a read over.
+func decodeEntities(data []byte) []tg.MessageEntityClass {
+	if len(data) == 0 {
+		return nil
+	}
+
+	b := &bin.Buffer{Buf: data}
+
+	n, err := b.VectorHeader()
+	if err != nil {
+		return nil
+	}
+
+	ents := make([]tg.MessageEntityClass, 0, n)
+
+	for range n {
+		e, err := tg.DecodeMessageEntity(b)
+		if err != nil {
+			return nil
+		}
+
+		ents = append(ents, e)
+	}
+
+	return ents
 }

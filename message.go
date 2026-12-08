@@ -14,6 +14,30 @@ type Message struct {
 	EditDate   time.Time // zero if never edited
 	RandomID   int64     // sender-provided dedup id
 	Media      *File     // attached media, nil when text-only
+
+	// Entities are the sender's formatting, TL-encoded; nil when the sender
+	// gave none (then they are detected from the text).
+	Entities []byte
+	// ReplyToLocalID is the viewer's id of the message this one replies to,
+	// 0 when it is not a reply or the viewer has no copy of it.
+	ReplyToLocalID int64
+
+	FwdFromUserID int64     // original sender of a forwarded message, 0 otherwise
+	FwdDate       time.Time // original send time of a forwarded message
+}
+
+// Outgoing is a DM to persist.
+type Outgoing struct {
+	FromID, PeerID int64
+	Text           string
+	Entities       []byte // TL-encoded, nil to detect from the text
+	RandomID       int64  // sender-provided dedup id
+	MediaFileID    int64  // stored media to attach, 0 for none
+	// ReplyToLocalID is the sender's id of the message replied to; an id the
+	// sender does not have is ignored.
+	ReplyToLocalID int64
+	FwdFromUserID  int64 // original sender when forwarding, 0 otherwise
+	FwdDate        time.Time
 }
 
 // Dialog is one conversation in an account's dialog list.
@@ -35,6 +59,7 @@ type Draft struct {
 
 // EditResult is the outcome of editing a message.
 type EditResult struct {
+	GlobalID    int64
 	SelfLocalID int64
 	SelfPts     int
 	PeerUserID  int64

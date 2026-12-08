@@ -59,6 +59,7 @@ func (h *Handler) register(d *tg.ServerDispatcher) {
 	d.OnMessagesGetAllDrafts(h.messagesGetAllDrafts)
 	d.OnMessagesReadHistory(h.messagesReadHistory)
 	d.OnMessagesEditMessage(h.messagesEditMessage)
+	d.OnMessagesForwardMessages(h.messagesForwardMessages)
 	d.OnMessagesDeleteMessages(h.messagesDeleteMessages)
 	d.OnMessagesGetDialogFilters(h.messagesGetDialogFilters)
 	d.OnMessagesGetAvailableReactions(h.messagesGetAvailableReactions)

@@ -52,9 +52,9 @@ func logUpdate(ctx context.Context, tx pgx.Tx, userID int64, pts, ptsCount int, 
 }
 
 // SendMessage persists a DM atomically: the canonical message plus a per-account
-// ref (with its own local id and pts) for sender and recipient. A non-zero
-// mediaFileID attaches stored media so the message re-renders in history.
-func (db *DB) SendMessage(ctx context.Context, fromID, peerID int64, text string, randomID, mediaFileID int64) (teled.SentMessage, error) {
+// ref (with its own local id and pts) for sender and recipient. Attached media
+// is joined back in so the message re-renders in history.
+func (db *DB) SendMessage(ctx context.Context, out teled.Outgoing) (teled.SentMessage, error) {
 	tx, err := db.pool.Begin(ctx)
 	if err != nil {
 		return teled.SentMessage{}, errors.Wrap(err, "begin")
@@ -64,17 +64,41 @@ func (db *DB) SendMessage(ctx context.Context, fromID, peerID int64, text string
 
 	var sent teled.SentMessage
 
+	fromID, peerID := out.FromID, out.PeerID
 	sent.SelfChat = fromID == peerID
 
-	var media *int64
-	if mediaFileID != 0 {
-		media = &mediaFileID
+	var replyTo *int64
+
+	if out.ReplyToLocalID != 0 {
+		var gid int64
+
+		err := tx.QueryRow(ctx,
+			`SELECT global_id FROM message_refs WHERE user_id = $1 AND message_id = $2`,
+			fromID, out.ReplyToLocalID,
+		).Scan(&gid)
+
+		switch {
+		case err == nil:
+			replyTo = &gid
+		case !errors.Is(err, pgx.ErrNoRows):
+			return teled.SentMessage{}, errors.Wrap(err, "find reply")
+		}
+	}
+
+	var fwdFrom *int64
+
+	var fwdDate *time.Time
+
+	if out.FwdFromUserID != 0 {
+		fwdFrom, fwdDate = &out.FwdFromUserID, &out.FwdDate
 	}
 
 	if err := tx.QueryRow(ctx,
-		`INSERT INTO messages (from_user_id, peer_user_id, text, random_id, media_file_id)
-		 VALUES ($1, $2, $3, $4, $5) RETURNING global_id, date`,
-		fromID, peerID, text, randomID, media,
+		`INSERT INTO messages (from_user_id, peer_user_id, text, random_id, media_file_id,
+		                       entities, reply_to_global_id, fwd_from_user_id, fwd_date)
+		 VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9) RETURNING global_id, date`,
+		fromID, peerID, out.Text, out.RandomID, nullable(out.MediaFileID),
+		out.Entities, replyTo, fwdFrom, fwdDate,
 	).Scan(&sent.GlobalID, &sent.Date); err != nil {
 		return teled.SentMessage{}, errors.Wrap(err, "insert message")
 	}
@@ -123,22 +147,40 @@ func insertRef(ctx context.Context, tx pgx.Tx, userID, localID, globalID int64, 
 	return err
 }
 
-// historyColumns / scan for viewer-relative messages, with any attached media
-// joined in so the message re-renders identically to when it was sent.
-const historySelect = `
+// messageSelect selects viewer-relative messages ($1 is the viewer), with
+// attached media and the viewer's id of the replied message joined in, so a
+// message re-renders identically to when it was sent.
+const messageSelect = `
 SELECT r.message_id, r.out, m.global_id, m.from_user_id, m.text, m.date, m.edit_date, m.random_id,
        CASE WHEN m.from_user_id = $1 THEN m.peer_user_id ELSE m.from_user_id END AS other,
+       m.entities, rr.message_id, m.fwd_from_user_id, m.fwd_date,
        f.id, f.owner_user_id, f.access_hash, f.object_key, f.size, f.mime, f.sha256, f.file_reference, f.kind, f.created_at
 FROM message_refs r
 JOIN messages m ON m.global_id = r.global_id
 LEFT JOIN files f ON f.id = m.media_file_id
-WHERE r.user_id = $1 AND NOT m.deleted
+LEFT JOIN message_refs rr ON rr.user_id = $1 AND rr.global_id = m.reply_to_global_id
+`
+
+// historySelect selects the conversation of $1 with $2.
+const historySelect = messageSelect + `WHERE r.user_id = $1 AND NOT m.deleted
   AND (CASE WHEN m.from_user_id = $1 THEN m.peer_user_id ELSE m.from_user_id END) = $2`
+
+// nullable maps a zero id to NULL.
+func nullable(id int64) *int64 {
+	if id == 0 {
+		return nil
+	}
+
+	return &id
+}
 
 func scanMessage(rows pgx.Rows) (teled.Message, error) {
 	var (
 		m        teled.Message
 		editDate *time.Time
+		replyTo  *int64
+		fwdFrom  *int64
+		fwdDate  *time.Time
 		// Nullable media columns: a LEFT JOIN miss yields all NULLs.
 		fileID    *int64
 		ownerID   *int64
@@ -154,6 +196,7 @@ func scanMessage(rows pgx.Rows) (teled.Message, error) {
 
 	if err := rows.Scan(
 		&m.LocalID, &m.Out, &m.GlobalID, &m.FromUserID, &m.Text, &m.Date, &editDate, &m.RandomID, &m.PeerUserID,
+		&m.Entities, &replyTo, &fwdFrom, &fwdDate,
 		&fileID, &ownerID, &accessH, &objectKey, &size, &mime, &sha, &fileRef, &kind, &createdAt,
 	); err != nil {
 		return teled.Message{}, err
@@ -162,6 +205,10 @@ func scanMessage(rows pgx.Rows) (teled.Message, error) {
 	if editDate != nil {
 		m.EditDate = *editDate
 	}
+
+	m.ReplyToLocalID = deref(replyTo)
+	m.FwdFromUserID = deref(fwdFrom)
+	m.FwdDate = deref(fwdDate)
 
 	if fileID != nil {
 		m.Media = &teled.File{

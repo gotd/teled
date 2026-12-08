@@ -151,7 +151,7 @@ func TestDBMessagingFlow(t *testing.T) {
 	bob, err := d.CreateUser(ctx, "+2", "Bob", "")
 	require.NoError(t, err)
 
-	sent, err := d.SendMessage(ctx, alice.ID, bob.ID, "hi", 42, 0)
+	sent, err := d.SendMessage(ctx, teled.Outgoing{FromID: alice.ID, PeerID: bob.ID, Text: "hi", RandomID: 42})
 	require.NoError(t, err)
 	require.False(t, sent.SelfChat)
 	require.Equal(t, 1, sent.SenderPts)
@@ -188,7 +188,7 @@ func TestDBMessagingFlow(t *testing.T) {
 	require.Equal(t, hist[0].LocalID, dialogs[0].ReadInboxMaxID)
 
 	// Alice edits her message.
-	editRes, err := d.EditMessage(ctx, alice.ID, sent.SenderLocalID, "hello")
+	editRes, err := d.EditMessage(ctx, alice.ID, sent.SenderLocalID, "hello", nil)
 	require.NoError(t, err)
 	require.Equal(t, bob.ID, editRes.PeerUserID)
 	require.NotZero(t, editRes.PeerLocalID)
@@ -198,7 +198,7 @@ func TestDBMessagingFlow(t *testing.T) {
 	require.False(t, hist[0].EditDate.IsZero())
 
 	// Editing someone else's / missing message fails with ErrMessageID.
-	_, err = d.EditMessage(ctx, bob.ID, 999, "x")
+	_, err = d.EditMessage(ctx, bob.ID, 999, "x", nil)
 	require.ErrorIs(t, err, teled.ErrMessageID)
 
 	// Alice deletes her message.
@@ -216,7 +216,7 @@ func TestDBSelfChat(t *testing.T) {
 	u, err := d.CreateUser(ctx, "+1", "Solo", "")
 	require.NoError(t, err)
 
-	sent, err := d.SendMessage(ctx, u.ID, u.ID, "note", 1, 0)
+	sent, err := d.SendMessage(ctx, teled.Outgoing{FromID: u.ID, PeerID: u.ID, Text: "note", RandomID: 1})
 	require.NoError(t, err)
 	require.True(t, sent.SelfChat)
 	require.Zero(t, sent.RecipientLocalID)
@@ -232,11 +232,11 @@ func TestDBDifference(t *testing.T) {
 	alice, _ := d.CreateUser(ctx, "+1", "Alice", "")
 	bob, _ := d.CreateUser(ctx, "+2", "Bob", "")
 
-	sent, err := d.SendMessage(ctx, alice.ID, bob.ID, "one", 1, 0)
+	sent, err := d.SendMessage(ctx, teled.Outgoing{FromID: alice.ID, PeerID: bob.ID, Text: "one", RandomID: 1})
 	require.NoError(t, err)
 	_, err = d.ReadHistory(ctx, bob.ID, alice.ID, 1)
 	require.NoError(t, err)
-	_, err = d.EditMessage(ctx, alice.ID, sent.SenderLocalID, "edited")
+	_, err = d.EditMessage(ctx, alice.ID, sent.SenderLocalID, "edited", nil)
 	require.NoError(t, err)
 	_, err = d.DeleteMessages(ctx, alice.ID, []int64{sent.SenderLocalID})
 	require.NoError(t, err)
@@ -303,7 +303,7 @@ func TestDBFilesAndMediaMessage(t *testing.T) {
 	require.True(t, ok)
 	require.Equal(t, f.ObjectKey, got.ObjectKey)
 
-	sent, err := d.SendMessage(ctx, alice.ID, bob.ID, "look", 1, f.ID)
+	sent, err := d.SendMessage(ctx, teled.Outgoing{FromID: alice.ID, PeerID: bob.ID, Text: "look", RandomID: 1, MediaFileID: f.ID})
 	require.NoError(t, err)
 	hist, err := d.GetHistory(ctx, bob.ID, alice.ID, 0, 100)
 	require.NoError(t, err)
@@ -366,7 +366,7 @@ func TestDBReadOutbox(t *testing.T) {
 	alice, _ := d.CreateUser(ctx, "+1", "Alice", "")
 	bob, _ := d.CreateUser(ctx, "+2", "Bob", "")
 
-	sent, err := d.SendMessage(ctx, alice.ID, bob.ID, "hi bob", 1, 0)
+	sent, err := d.SendMessage(ctx, teled.Outgoing{FromID: alice.ID, PeerID: bob.ID, Text: "hi bob", RandomID: 1})
 	require.NoError(t, err)
 
 	// Before Bob reads: Alice's dialog shows no outbox read.

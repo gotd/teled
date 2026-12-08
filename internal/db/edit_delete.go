@@ -12,7 +12,7 @@ import (
 
 // EditMessage updates the text of a message the caller sent, returning the data
 // needed to emit edit updates to both participants.
-func (db *DB) EditMessage(ctx context.Context, self, localID int64, text string) (teled.EditResult, error) {
+func (db *DB) EditMessage(ctx context.Context, self, localID int64, text string, entities []byte) (teled.EditResult, error) {
 	tx, err := db.pool.Begin(ctx)
 	if err != nil {
 		return teled.EditResult{}, gerrors.Wrap(err, "begin")
@@ -32,12 +32,12 @@ func (db *DB) EditMessage(ctx context.Context, self, localID int64, text string)
 		return teled.EditResult{}, gerrors.Wrap(err, "find ref")
 	}
 
-	res := teled.EditResult{SelfLocalID: localID}
+	res := teled.EditResult{GlobalID: globalID, SelfLocalID: localID}
 	if err := tx.QueryRow(ctx,
-		`UPDATE messages SET text = $1, edit_date = now()
+		`UPDATE messages SET text = $1, entities = $4, edit_date = now()
 		 WHERE global_id = $2 AND from_user_id = $3 AND NOT deleted
 		 RETURNING date, edit_date, peer_user_id`,
-		text, globalID, self,
+		text, globalID, self, entities,
 	).Scan(&res.Date, &res.EditDate, &res.PeerUserID); err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
 			return teled.EditResult{}, teled.ErrMessageID // not the sender, or deleted
