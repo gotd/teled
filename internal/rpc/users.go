@@ -95,6 +95,19 @@ func (h *Handler) usersGetFullUser(ctx context.Context, id tg.InputUserClass) (*
 		NotifySettings: tg.PeerNotifySettings{},
 		Settings:       tg.PeerSettings{},
 	}
+
+	if loggedIn {
+		// The newest message pinned in the caller's DM with the user.
+		pinned, err := h.db.PinnedMessages(ctx, caller.ID, target.ID, 1)
+		if err != nil {
+			return nil, h.internal(ctx, "pinned message", err)
+		}
+
+		if len(pinned) > 0 {
+			full.PinnedMsgID = int(pinned[0].LocalID)
+		}
+	}
+
 	full.SetFlags()
 
 	return &tg.UsersUserFull{

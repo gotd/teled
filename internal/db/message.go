@@ -19,6 +19,7 @@ const (
 	updDelete      = teled.UpdateDelete
 	updReadInbox   = teled.UpdateReadInbox
 	updReadOutbox  = teled.UpdateReadOutbox
+	updPin         = teled.UpdatePin
 )
 
 // allocate bumps the per-account local message id and common pts in one step,
@@ -153,7 +154,7 @@ func insertRef(ctx context.Context, tx pgx.Tx, userID, localID, globalID int64, 
 const messageSelect = `
 SELECT r.message_id, r.out, m.global_id, m.from_user_id, m.text, m.date, m.edit_date, m.random_id,
        CASE WHEN m.from_user_id = $1 THEN m.peer_user_id ELSE m.from_user_id END AS other,
-       m.entities, rr.message_id, m.fwd_from_user_id, m.fwd_date,
+       m.entities, rr.message_id, m.fwd_from_user_id, m.fwd_date, r.pinned,
        f.id, f.owner_user_id, f.access_hash, f.object_key, f.size, f.mime, f.sha256, f.file_reference, f.kind, f.created_at
 FROM message_refs r
 JOIN messages m ON m.global_id = r.global_id
@@ -196,7 +197,7 @@ func scanMessage(rows pgx.Rows) (teled.Message, error) {
 
 	if err := rows.Scan(
 		&m.LocalID, &m.Out, &m.GlobalID, &m.FromUserID, &m.Text, &m.Date, &editDate, &m.RandomID, &m.PeerUserID,
-		&m.Entities, &replyTo, &fwdFrom, &fwdDate,
+		&m.Entities, &replyTo, &fwdFrom, &fwdDate, &m.Pinned,
 		&fileID, &ownerID, &accessH, &objectKey, &size, &mime, &sha, &fileRef, &kind, &createdAt,
 	); err != nil {
 		return teled.Message{}, err

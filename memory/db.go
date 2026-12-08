@@ -82,6 +82,7 @@ type memRef struct {
 	globalID int64
 	out      bool
 	unread   bool
+	pinned   bool
 }
 
 type memPhoneCode struct {
@@ -662,6 +663,8 @@ func (d *DB) message(self int64, r *memRef, m *memMessage) teled.Message {
 
 		FwdFromUserID: m.fwdFrom,
 		FwdDate:       m.fwdDate,
+
+		Pinned: r.pinned,
 	}
 
 	if m.replyTo != 0 {
@@ -978,6 +981,66 @@ func (d *DB) DeleteMessages(_ context.Context, self int64, localIDs []int64) (te
 	}
 
 	return res, nil
+}
+
+// PinMessage pins (or unpins) the caller's message and, unless oneSide, the
+// other participant's copy, logging a pin update for each.
+func (d *DB) PinMessage(_ context.Context, self, localID int64, pinned, oneSide bool) (teled.PinResult, error) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+
+	r, ok := d.refs[self][localID]
+	if !ok {
+		return teled.PinResult{}, teled.ErrMessageID
+	}
+
+	m := d.messages[r.globalID]
+	if m == nil || m.deleted {
+		return teled.PinResult{}, teled.ErrMessageID
+	}
+
+	peer := other(self, m)
+	r.pinned = pinned
+	res := teled.PinResult{GlobalID: m.globalID, Pts: d.allocatePts(self, 1)}
+	d.logUpdate(self, res.Pts, 1, teled.UpdatePin, nil, teled.EncodePinned(peer, []int64{localID}, pinned))
+
+	if oneSide || peer == self {
+		return res, nil
+	}
+
+	if pr, ok := d.refByGlobal(peer, m.globalID); ok {
+		pr.pinned = pinned
+		pts := d.allocatePts(peer, 1)
+		d.logUpdate(peer, pts, 1, teled.UpdatePin, nil, teled.EncodePinned(self, []int64{pr.localID}, pinned))
+		res.Peers = append(res.Peers, teled.PeerPinned{UserID: peer, LocalID: pr.localID, Pts: pts})
+	}
+
+	return res, nil
+}
+
+// PinnedMessages returns the caller's pinned messages with peer, newest first.
+func (d *DB) PinnedMessages(_ context.Context, self, peer int64, limit int) ([]teled.Message, error) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+
+	var msgs []teled.Message
+
+	for _, r := range d.refs[self] {
+		m := d.messages[r.globalID]
+		if !r.pinned || m == nil || m.deleted || other(self, m) != peer {
+			continue
+		}
+
+		msgs = append(msgs, d.message(self, r, m))
+	}
+
+	sort.Slice(msgs, func(i, j int) bool { return msgs[i].LocalID > msgs[j].LocalID })
+
+	if limit > 0 && len(msgs) > limit {
+		msgs = msgs[:limit]
+	}
+
+	return msgs, nil
 }
 
 // --- dialogs -------------------------------------------------------------

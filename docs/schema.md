@@ -170,10 +170,14 @@ sequences, so each participant references the canonical message under their own
 | global_id     | BIGINT  | NOT NULL, FK → messages(id) ON DELETE CASCADE |
 | out           | BOOLEAN | NOT NULL (true if the user is the sender)    |
 | unread        | BOOLEAN | NOT NULL DEFAULT TRUE                        |
+| pinned        | BOOLEAN | NOT NULL DEFAULT FALSE (pinned in this user's view) |
 
 Index `message_refs_user_idx` on `(user_id, message_id)`. The per-account
 `message_id` is allocated from a per-user counter (next id = current max + 1),
 inside the send transaction.
+
+`pinned` is per participant: `messages.updatePinnedMessage` sets it on both
+refs, or only on the caller's with `pm_oneside`.
 
 ## files
 

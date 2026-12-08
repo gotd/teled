@@ -24,6 +24,8 @@ type Message struct {
 
 	FwdFromUserID int64     // original sender of a forwarded message, 0 otherwise
 	FwdDate       time.Time // original send time of a forwarded message
+
+	Pinned bool // pinned by (or for) the viewer
 }
 
 // Outgoing is a DM to persist.
@@ -67,6 +69,22 @@ type EditResult struct {
 	PeerPts     int
 	Date        time.Time
 	EditDate    time.Time
+}
+
+// PinResult is the outcome of pinning or unpinning a message.
+type PinResult struct {
+	GlobalID int64
+	Pts      int // the caller's pts for the pin
+	// Peers are the other participants the pin applies to, with their own
+	// local id of the message; empty for a one-sided pin or a self-chat.
+	Peers []PeerPinned
+}
+
+// PeerPinned is the part of a pin seen by another participant.
+type PeerPinned struct {
+	UserID  int64
+	LocalID int64
+	Pts     int
 }
 
 // DeleteResult is the outcome of deleting messages.

@@ -260,7 +260,8 @@ func (h *Handler) messagesGetSavedHistory(ctx context.Context, req *tg.MessagesG
 }
 
 // messagesSearch searches the caller's conversation with a peer for messages
-// whose text matches the query.
+// whose text matches the query. inputMessagesFilterPinned lists the caller's
+// pinned messages instead, newest first.
 func (h *Handler) messagesSearch(ctx context.Context, req *tg.MessagesSearchRequest) (tg.MessagesMessagesClass, error) {
 	caller, err := h.requireCaller(ctx)
 	if err != nil {
@@ -277,7 +278,14 @@ func (h *Handler) messagesSearch(ctx context.Context, req *tg.MessagesSearchRequ
 		limit = historyDefaultLimit
 	}
 
-	msgs, err := h.db.SearchMessages(ctx, caller.ID, peer.ID, req.Q, limit)
+	var msgs []teled.Message
+
+	if _, ok := req.Filter.(*tg.InputMessagesFilterPinned); ok {
+		msgs, err = h.searchPinned(ctx, caller.ID, peer.ID, req.Q, limit)
+	} else {
+		msgs, err = h.db.SearchMessages(ctx, caller.ID, peer.ID, req.Q, limit)
+	}
+
 	if err != nil {
 		return nil, h.internal(ctx, "search messages", err)
 	}

@@ -84,6 +84,11 @@ func (h *Handler) updatesGetDifference(ctx context.Context, req *tg.UpdatesGetDi
 			}
 			inbox.SetFlags()
 			otherUpdates = append(otherUpdates, inbox)
+		case teled.UpdatePin:
+			peer, ids, pinned := teled.DecodePinned(e.Extra)
+			userIDs[peer] = struct{}{}
+
+			otherUpdates = append(otherUpdates, pinnedUpdate(peer, ids, pinned, e.Pts, e.PtsCount))
 		case teled.UpdateReadOutbox:
 			peer, maxID := teled.DecodeRead(e.Extra)
 			userIDs[peer] = struct{}{}

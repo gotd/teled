@@ -20,6 +20,7 @@ const (
 	UpdateDelete     = "delete"     // deleted messages; Extra carries local ids
 	UpdateReadInbox  = "readinbox"  // inbox read; Extra carries peer and max id
 	UpdateReadOutbox = "readoutbox" // a peer read the caller's messages; Extra carries peer and max id
+	UpdatePin        = "pin"        // messages pinned or unpinned; Extra carries peer, local ids and the state
 )
 
 // ReadResult is the outcome of ReadHistory: the caller's own inbox read plus the
@@ -61,6 +62,30 @@ func DecodeRead(extra []byte) (peer, maxID int64) {
 	_ = json.Unmarshal(extra, &r)
 
 	return r.Peer, r.MaxID
+}
+
+// EncodePinned encodes a pin update (the conversation, the caller's local ids
+// and whether they are now pinned) into an UpdateLogEntry Extra payload.
+// DecodePinned is its inverse.
+func EncodePinned(peer int64, ids []int64, pinned bool) []byte {
+	b, _ := json.Marshal(pinExtra{Peer: peer, IDs: ids, Pinned: pinned})
+	return b
+}
+
+// DecodePinned extracts (peer, ids, pinned) from a pin log entry's Extra.
+func DecodePinned(extra []byte) (peer int64, ids []int64, pinned bool) {
+	var p pinExtra
+
+	_ = json.Unmarshal(extra, &p)
+
+	return p.Peer, p.IDs, p.Pinned
+}
+
+// pinExtra is the Extra payload for a pin update.
+type pinExtra struct {
+	Peer   int64   `json:"peer"`
+	IDs    []int64 `json:"ids"`
+	Pinned bool    `json:"pinned"`
 }
 
 // deleteExtra is the Extra payload for a delete update.
@@ -171,6 +196,14 @@ type DB interface {
 	// DeleteMessages marks the caller's messages (by local id) deleted, for
 	// both participants, and allocates a pts covering them to each.
 	DeleteMessages(ctx context.Context, self int64, localIDs []int64) (DeleteResult, error)
+	// PinMessage pins (or unpins) the caller's message by local id. Unless
+	// oneSide is set, the pin applies to the other participant's copy too. A
+	// pts is allocated and logged for everyone the pin applies to. It returns
+	// ErrMessageID when the caller has no such message.
+	PinMessage(ctx context.Context, self, localID int64, pinned, oneSide bool) (PinResult, error)
+	// PinnedMessages returns the caller's pinned messages with peer, newest
+	// first, up to limit.
+	PinnedMessages(ctx context.Context, self, peer int64, limit int) ([]Message, error)
 	// MessageByGlobal returns the caller's view of a message by its canonical id.
 	MessageByGlobal(ctx context.Context, self, globalID int64) (Message, bool, error)
 	// MessageByLocal returns the caller's message by its local id, unless it

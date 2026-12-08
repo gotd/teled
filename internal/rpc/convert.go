@@ -143,6 +143,7 @@ func dmMessage(m teled.Message) *tg.Message {
 		PeerID:  &tg.PeerUser{UserID: m.PeerUserID},
 		Message: m.Text,
 		Date:    int(m.Date.Unix()),
+		Pinned:  m.Pinned,
 	}
 	if !m.EditDate.IsZero() {
 		msg.EditDate = int(m.EditDate.Unix())
