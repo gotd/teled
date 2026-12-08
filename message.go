@@ -49,6 +49,18 @@ type DeleteResult struct {
 	Pts      int
 	PtsCount int
 	LocalIDs []int64 // the caller's local ids actually deleted
+	// Peers are the other participants whose copies went too: a delete
+	// removes the canonical message, so it is gone for both.
+	Peers []PeerDeleted
+}
+
+// PeerDeleted is the part of a delete seen by another participant: its own
+// local ids and the pts allocated to it.
+type PeerDeleted struct {
+	UserID   int64
+	LocalIDs []int64
+	Pts      int
+	PtsCount int
 }
 
 // SentMessage is the result of persisting a DM: the per-account local ids and

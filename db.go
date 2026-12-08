@@ -166,8 +166,8 @@ type DB interface {
 	// ErrMessageID when the message does not exist or the caller is not its
 	// sender.
 	EditMessage(ctx context.Context, self, localID int64, text string) (EditResult, error)
-	// DeleteMessages marks the caller's messages (by local id) deleted and
-	// allocates a pts covering them.
+	// DeleteMessages marks the caller's messages (by local id) deleted, for
+	// both participants, and allocates a pts covering them to each.
 	DeleteMessages(ctx context.Context, self int64, localIDs []int64) (DeleteResult, error)
 	// MessageByGlobal returns the caller's view of a message by its canonical id.
 	MessageByGlobal(ctx context.Context, self, globalID int64) (Message, bool, error)

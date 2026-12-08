@@ -306,5 +306,25 @@ func (h *Handler) messagesDeleteMessages(ctx context.Context, req *tg.MessagesDe
 		return nil, h.internal(ctx, "delete messages", err)
 	}
 
+	// The message is gone for both: the other side learns which of its ids.
+	// Without revoke Telegram would keep the other copy; teled stores one
+	// canonical message, so it always deletes for both.
+	for _, p := range res.Peers {
+		h.push(ctx, p.UserID, nil, int(time.Now().Unix()), &tg.UpdateDeleteMessages{
+			Messages: int64sToInts(p.LocalIDs),
+			Pts:      p.Pts,
+			PtsCount: p.PtsCount,
+		})
+	}
+
 	return &tg.MessagesAffectedMessages{Pts: res.Pts, PtsCount: res.PtsCount}, nil
+}
+
+func int64sToInts(ids []int64) []int {
+	out := make([]int, len(ids))
+	for i, id := range ids {
+		out[i] = int(id)
+	}
+
+	return out
 }

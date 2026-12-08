@@ -865,7 +865,11 @@ func (d *DB) DeleteMessages(_ context.Context, self int64, localIDs []int64) (te
 	d.mu.Lock()
 	defer d.mu.Unlock()
 
-	var deleted []int64
+	var (
+		deleted []int64
+		peers   = map[int64][]int64{}
+		order   []int64
+	)
 
 	for _, localID := range localIDs {
 		r, ok := d.refs[self][localID]
@@ -873,8 +877,18 @@ func (d *DB) DeleteMessages(_ context.Context, self int64, localIDs []int64) (te
 			continue
 		}
 
-		if m := d.messages[r.globalID]; m != nil {
+		if m := d.messages[r.globalID]; m != nil && !m.deleted {
 			m.deleted = true
+
+			if peer := other(self, m); peer != self {
+				if pr, ok := d.refByGlobal(peer, r.globalID); ok {
+					if _, seen := peers[peer]; !seen {
+						order = append(order, peer)
+					}
+
+					peers[peer] = append(peers[peer], pr.localID)
+				}
+			}
 		}
 
 		deleted = append(deleted, localID)
@@ -884,6 +898,13 @@ func (d *DB) DeleteMessages(_ context.Context, self int64, localIDs []int64) (te
 	if len(deleted) > 0 {
 		res.Pts = d.allocatePts(self, len(deleted))
 		d.logUpdate(self, res.Pts, len(deleted), teled.UpdateDelete, nil, teled.EncodeDeleted(deleted))
+	}
+
+	for _, peer := range order {
+		ids := peers[peer]
+		pts := d.allocatePts(peer, len(ids))
+		d.logUpdate(peer, pts, len(ids), teled.UpdateDelete, nil, teled.EncodeDeleted(ids))
+		res.Peers = append(res.Peers, teled.PeerDeleted{UserID: peer, LocalIDs: ids, Pts: pts, PtsCount: len(ids)})
 	}
 
 	return res, nil
