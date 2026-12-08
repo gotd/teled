@@ -76,8 +76,8 @@ func (db *DB) EditMessage(ctx context.Context, self, localID int64, text string)
 	return res, nil
 }
 
-// DeleteMessages marks the caller's messages (by local id) deleted and
-// allocates a pts covering them.
+// DeleteMessages marks the caller's messages (by local id) deleted, for both
+// participants, and allocates a pts covering them to each.
 func (db *DB) DeleteMessages(ctx context.Context, self int64, localIDs []int64) (teled.DeleteResult, error) {
 	tx, err := db.pool.Begin(ctx)
 	if err != nil {
@@ -86,15 +86,23 @@ func (db *DB) DeleteMessages(ctx context.Context, self int64, localIDs []int64) 
 
 	defer func() { _ = tx.Rollback(ctx) }()
 
-	var deleted []int64
+	var (
+		deleted []int64
+		peers   = map[int64][]int64{}
+		order   []int64
+	)
 
 	for _, localID := range localIDs {
-		var globalID int64
+		var (
+			globalID   int64
+			wasDeleted bool
+		)
 
 		err := tx.QueryRow(ctx,
-			`SELECT global_id FROM message_refs WHERE user_id = $1 AND message_id = $2`,
+			`SELECT r.global_id, m.deleted FROM message_refs r JOIN messages m ON m.global_id = r.global_id
+			WHERE r.user_id = $1 AND r.message_id = $2`,
 			self, localID,
-		).Scan(&globalID)
+		).Scan(&globalID, &wasDeleted)
 		if errors.Is(err, pgx.ErrNoRows) {
 			continue
 		}
@@ -103,11 +111,44 @@ func (db *DB) DeleteMessages(ctx context.Context, self int64, localIDs []int64) 
 			return teled.DeleteResult{}, gerrors.Wrap(err, "find ref")
 		}
 
+		deleted = append(deleted, localID)
+
+		if wasDeleted {
+			continue
+		}
+
 		if _, err := tx.Exec(ctx, `UPDATE messages SET deleted = true WHERE global_id = $1`, globalID); err != nil {
 			return teled.DeleteResult{}, gerrors.Wrap(err, "delete")
 		}
 
-		deleted = append(deleted, localID)
+		rows, err := tx.Query(ctx,
+			`SELECT user_id, message_id FROM message_refs WHERE global_id = $1 AND user_id <> $2`,
+			globalID, self,
+		)
+		if err != nil {
+			return teled.DeleteResult{}, gerrors.Wrap(err, "find peer refs")
+		}
+
+		for rows.Next() {
+			var peer, peerLocal int64
+			if err := rows.Scan(&peer, &peerLocal); err != nil {
+				rows.Close()
+
+				return teled.DeleteResult{}, gerrors.Wrap(err, "scan peer ref")
+			}
+
+			if _, seen := peers[peer]; !seen {
+				order = append(order, peer)
+			}
+
+			peers[peer] = append(peers[peer], peerLocal)
+		}
+
+		rows.Close()
+
+		if err := rows.Err(); err != nil {
+			return teled.DeleteResult{}, gerrors.Wrap(err, "peer refs")
+		}
 	}
 
 	res := teled.DeleteResult{LocalIDs: deleted, PtsCount: len(deleted)}
@@ -121,6 +162,21 @@ func (db *DB) DeleteMessages(ctx context.Context, self int64, localIDs []int64) 
 		if err := logUpdate(ctx, tx, self, res.Pts, len(deleted), updDelete, nil, extra); err != nil {
 			return teled.DeleteResult{}, gerrors.Wrap(err, "log delete")
 		}
+	}
+
+	for _, peer := range order {
+		ids := peers[peer]
+
+		pts, err := allocatePts(ctx, tx, peer, len(ids))
+		if err != nil {
+			return teled.DeleteResult{}, gerrors.Wrap(err, "allocate peer")
+		}
+
+		if err := logUpdate(ctx, tx, peer, pts, len(ids), updDelete, nil, teled.EncodeDeleted(ids)); err != nil {
+			return teled.DeleteResult{}, gerrors.Wrap(err, "log peer delete")
+		}
+
+		res.Peers = append(res.Peers, teled.PeerDeleted{UserID: peer, LocalIDs: ids, Pts: pts, PtsCount: len(ids)})
 	}
 
 	if err := tx.Commit(ctx); err != nil {

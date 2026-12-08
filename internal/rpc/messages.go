@@ -2,6 +2,7 @@ package rpc
 
 import (
 	"context"
+	"slices"
 	"sort"
 
 	"github.com/gotd/log"
@@ -120,10 +121,14 @@ func (h *Handler) messagesGetHistory(ctx context.Context, req *tg.MessagesGetHis
 		limit = historyDefaultLimit
 	}
 
-	msgs, err := h.db.GetHistory(ctx, caller.ID, peer.ID, int64(req.OffsetID), limit)
+	msgs, err := h.history(ctx, caller.ID, peer.ID, req.OffsetID, req.AddOffset, limit)
 	if err != nil {
 		return nil, h.internal(ctx, "get history", err)
 	}
+
+	msgs = slices.DeleteFunc(msgs, func(m teled.Message) bool {
+		return (req.MinID > 0 && m.LocalID <= int64(req.MinID)) || (req.MaxID > 0 && m.LocalID >= int64(req.MaxID))
+	})
 
 	out := make([]tg.MessageClass, 0, len(msgs))
 	for i := range msgs {
@@ -134,6 +139,50 @@ func (h *Handler) messagesGetHistory(ctx context.Context, req *tg.MessagesGetHis
 		Messages: out,
 		Users:    []tg.UserClass{h.tgUser(caller, true), h.tgUser(peer, false)},
 	}, nil
+}
+
+// history returns a page of history, newest first, as messages.getHistory
+// pages it: from the first message older than offsetID (the newest when 0),
+// shifted by addOffset. A negative addOffset takes that many messages newer
+// than the offset, which is how clients load forward and around a message.
+func (h *Handler) history(ctx context.Context, self, peer int64, offsetID, addOffset, limit int) ([]teled.Message, error) {
+	if addOffset >= 0 {
+		msgs, err := h.db.GetHistory(ctx, self, peer, int64(offsetID), limit+addOffset)
+		if err != nil {
+			return nil, err
+		}
+
+		if addOffset >= len(msgs) {
+			return nil, nil
+		}
+
+		return msgs[addOffset:], nil
+	}
+
+	newer := min(-addOffset, limit)
+
+	var out []teled.Message
+
+	if offsetID > 0 {
+		after, err := h.db.GetHistoryAfter(ctx, self, peer, int64(offsetID)-1, newer)
+		if err != nil {
+			return nil, err
+		}
+
+		slices.Reverse(after)
+		out = after
+	}
+
+	if rest := limit - newer; rest > 0 {
+		older, err := h.db.GetHistory(ctx, self, peer, int64(offsetID), rest)
+		if err != nil {
+			return nil, err
+		}
+
+		out = append(out, older...)
+	}
+
+	return out, nil
 }
 
 // messagesGetSavedHistory returns the caller's Saved Messages (self-chat).

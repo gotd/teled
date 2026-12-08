@@ -241,8 +241,8 @@ func TestDBDifference(t *testing.T) {
 	_, err = d.DeleteMessages(ctx, alice.ID, []int64{sent.SenderLocalID})
 	require.NoError(t, err)
 
-	// Bob's log: "new", "readinbox" (his own read), then "edit" (Alice's edit
-	// propagates to the peer). Delete only logs for the deleter, so it is absent.
+	// Bob's log: "new", "readinbox" (his own read), then "edit" and "delete":
+	// Alice's edit and delete reach the peer, with Bob's own local id.
 	entries, current, err := d.GetDifference(ctx, bob.ID, 0, 100)
 	require.NoError(t, err)
 	require.NotZero(t, current)
@@ -256,7 +256,8 @@ func TestDBDifference(t *testing.T) {
 		}
 	}
 
-	require.Equal(t, []string{teled.UpdateNew, teled.UpdateReadInbox, teled.UpdateEdit}, types)
+	require.Equal(t, []string{teled.UpdateNew, teled.UpdateReadInbox, teled.UpdateEdit, teled.UpdateDelete}, types)
+	require.Equal(t, []int64{sent.RecipientLocalID}, teled.DecodeDeleted(entries[3].Extra))
 
 	peer, maxID := teled.DecodeRead(entries[1].Extra)
 	require.Equal(t, alice.ID, peer)
