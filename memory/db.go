@@ -686,6 +686,32 @@ func (d *DB) GetHistory(_ context.Context, self, peer, offsetID int64, limit int
 	return msgs, nil
 }
 
+// GetHistoryAfter returns up to limit messages between self and peer with a
+// local id greater than minID, oldest first.
+func (d *DB) GetHistoryAfter(_ context.Context, self, peer, minID int64, limit int) ([]teled.Message, error) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+
+	var msgs []teled.Message
+
+	for _, r := range d.refs[self] {
+		m := d.messages[r.globalID]
+		if m == nil || m.deleted || other(self, m) != peer || r.localID <= minID {
+			continue
+		}
+
+		msgs = append(msgs, d.message(self, r, m))
+	}
+
+	sort.Slice(msgs, func(i, j int) bool { return msgs[i].LocalID < msgs[j].LocalID })
+
+	if limit > 0 && len(msgs) > limit {
+		msgs = msgs[:limit]
+	}
+
+	return msgs, nil
+}
+
 // AddContact saves (or updates) contactID in ownerID's contact list.
 func (d *DB) AddContact(_ context.Context, ownerID, contactID int64, firstName, lastName string) error {
 	d.mu.Lock()

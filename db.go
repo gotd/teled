@@ -157,6 +157,9 @@ type DB interface {
 	// GetHistory returns up to limit messages between self and peer, newest
 	// first. When offsetID > 0 only messages with a smaller local id return.
 	GetHistory(ctx context.Context, self, peer, offsetID int64, limit int) ([]Message, error)
+	// GetHistoryAfter returns up to limit messages between self and peer with
+	// a local id greater than minID, oldest first.
+	GetHistoryAfter(ctx context.Context, self, peer, minID int64, limit int) ([]Message, error)
 	// SearchMessages returns the caller's messages with peer whose text matches
 	// query (case-insensitive substring), newest first, up to limit. An empty
 	// query returns nothing.
