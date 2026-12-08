@@ -142,9 +142,16 @@ func (h *Handler) deliver(ctx context.Context, from, peer teled.User, sent teled
 		}
 	}
 
-	h.push(ctx, peer.ID, users, int(sent.Date.Unix()),
-		&tg.UpdateNewMessage{Message: incoming, Pts: sent.RecipientPts, PtsCount: 1},
-	)
+	updates := []tg.UpdateClass{&tg.UpdateNewMessage{Message: incoming, Pts: sent.RecipientPts, PtsCount: 1}}
+
+	// The message took the chat out of the recipient's archive.
+	if sent.RecipientFolderPts != 0 {
+		updates = append(updates, folderUpdate(
+			[]teled.FolderPeer{{PeerUserID: from.ID, FolderID: teled.FolderMain}}, sent.RecipientFolderPts, 1,
+		))
+	}
+
+	h.push(ctx, peer.ID, users, int(sent.Date.Unix()), updates...)
 }
 
 // messagesGetHistory returns the conversation with a peer, newest first.
@@ -317,7 +324,7 @@ func (h *Handler) messagesSearchGlobal(
 		limit = historyDefaultLimit
 	}
 
-	dialogs, err := h.db.GetDialogs(ctx, caller.ID, dialogsDefaultLimit)
+	dialogs, err := h.db.GetDialogs(ctx, caller.ID, teled.AllFolders, dialogsDefaultLimit)
 	if err != nil {
 		return nil, h.internal(ctx, "search dialogs", err)
 	}

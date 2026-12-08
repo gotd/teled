@@ -64,6 +64,7 @@ func (h *Handler) register(d *tg.ServerDispatcher) {
 	d.OnMessagesUpdatePinnedMessage(h.messagesUpdatePinnedMessage)
 	d.OnMessagesSendReaction(h.messagesSendReaction)
 	d.OnMessagesGetMessagesReactions(h.messagesGetMessagesReactions)
+	d.OnFoldersEditPeerFolders(h.foldersEditPeerFolders)
 	d.OnMessagesGetDialogFilters(h.messagesGetDialogFilters)
 	d.OnMessagesGetAvailableReactions(h.messagesGetAvailableReactions)
 	d.OnMessagesGetStickerSet(h.messagesGetStickerSet)

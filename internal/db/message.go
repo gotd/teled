@@ -21,6 +21,7 @@ const (
 	updReadInbox   = teled.UpdateReadInbox
 	updReadOutbox  = teled.UpdateReadOutbox
 	updPin         = teled.UpdatePin
+	updFolder      = teled.UpdateFolder
 )
 
 // allocate bumps the per-account local message id and common pts in one step,
@@ -131,6 +132,10 @@ func (db *DB) SendMessage(ctx context.Context, out teled.Outgoing) (teled.SentMe
 		if err := logUpdate(ctx, tx, peerID, sent.RecipientPts, 1, updNewMessage, &sent.GlobalID, nil); err != nil {
 			return teled.SentMessage{}, errors.Wrap(err, "log recipient")
 		}
+
+		if sent.RecipientFolderPts, err = unarchive(ctx, tx, peerID, fromID); err != nil {
+			return teled.SentMessage{}, errors.Wrap(err, "unarchive")
+		}
 	}
 
 	if err := tx.Commit(ctx); err != nil {
@@ -138,6 +143,32 @@ func (db *DB) SendMessage(ctx context.Context, out teled.Outgoing) (teled.SentMe
 	}
 
 	return sent, nil
+}
+
+// unarchive brings userID's chat with peer back to the main list, as an
+// incoming message does, returning the pts of that move; 0 when the chat was
+// not archived.
+func unarchive(ctx context.Context, tx pgx.Tx, userID, peer int64) (int, error) {
+	tag, err := tx.Exec(ctx, `DELETE FROM dialog_folders WHERE user_id = $1 AND peer_user_id = $2`, userID, peer)
+	if err != nil {
+		return 0, errors.Wrap(err, "delete")
+	}
+
+	if tag.RowsAffected() == 0 {
+		return 0, nil
+	}
+
+	pts, err := allocatePts(ctx, tx, userID, 1)
+	if err != nil {
+		return 0, errors.Wrap(err, "allocate")
+	}
+
+	extra := teled.EncodeFolders([]teled.FolderPeer{{PeerUserID: peer, FolderID: teled.FolderMain}})
+	if err := logUpdate(ctx, tx, userID, pts, 1, updFolder, nil, extra); err != nil {
+		return 0, errors.Wrap(err, "log")
+	}
+
+	return pts, nil
 }
 
 func insertRef(ctx context.Context, tx pgx.Tx, userID, localID, globalID int64, out, unread bool) error {

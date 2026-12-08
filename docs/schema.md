@@ -123,18 +123,22 @@ Per-account address book.
 
 ## dialogs
 
-Per-account view of a conversation.
+Not a table: an account's dialog list (top message, read state, unread count)
+is computed from `message_refs`. Drafts live in `drafts`, and the folder of a
+dialog in `dialog_folders`.
 
-| Column            | Type        | Constraints                            |
-|-------------------|-------------|----------------------------------------|
-| owner_user_id     | BIGINT      | NOT NULL, PK, FK → users(id) ON DELETE CASCADE |
-| peer_user_id      | BIGINT      | NOT NULL, PK, FK → users(id)           |
-| top_message_id    | BIGINT      | NOT NULL DEFAULT 0                      |
-| read_inbox_max_id | BIGINT      | NOT NULL DEFAULT 0                      |
-| read_outbox_max_id| BIGINT      | NOT NULL DEFAULT 0                      |
-| unread_count      | INT         | NOT NULL DEFAULT 0                      |
-| pinned            | BOOLEAN     | NOT NULL DEFAULT FALSE                  |
-| draft             | TEXT        | NOT NULL DEFAULT ''                     |
+## dialog_folders
+
+The folder of an account's dialog when it is not in the main list (folder 0).
+Telegram has one other folder, the archive (folder 1). Set by
+`folders.editPeerFolders`; an incoming message deletes the recipient's row,
+bringing the chat back to the main list, and logs that move.
+
+| Column       | Type   | Constraints                                    |
+|--------------|--------|------------------------------------------------|
+| user_id      | BIGINT | NOT NULL, PK, FK → users(id) ON DELETE CASCADE |
+| peer_user_id | BIGINT | NOT NULL, PK, FK → users(id) ON DELETE CASCADE |
+| folder_id    | INT    | NOT NULL (1: archive)                          |
 
 ## messages
 
@@ -251,7 +255,7 @@ Durable per-account update log for `updates.getDifference`.
 | user_id     | BIGINT      | NOT NULL, PK, FK → users(id) ON DELETE CASCADE |
 | pts         | BIGINT      | NOT NULL, PK                         |
 | pts_count   | INT         | NOT NULL DEFAULT 1                   |
-| type        | TEXT        | NOT NULL (newMessage, editMessage, deleteMessages, readHistory, ...) |
+| type        | TEXT        | NOT NULL (new, edit, delete, readinbox, readoutbox, pin, folder) |
 | payload     | JSONB       | NOT NULL (enough to rebuild the tg.Update) |
 | date        | TIMESTAMPTZ | NOT NULL DEFAULT now()               |
 

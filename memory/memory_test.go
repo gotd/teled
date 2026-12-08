@@ -173,7 +173,7 @@ func TestDBMessagingFlow(t *testing.T) {
 	require.Equal(t, alice.ID, hist[0].FromUserID)
 
 	// Bob has one unread dialog.
-	dialogs, err := d.GetDialogs(ctx, bob.ID, 100)
+	dialogs, err := d.GetDialogs(ctx, bob.ID, teled.AllFolders, 100)
 	require.NoError(t, err)
 	require.Len(t, dialogs, 1)
 	require.Equal(t, alice.ID, dialogs[0].PeerUserID)
@@ -183,7 +183,7 @@ func TestDBMessagingFlow(t *testing.T) {
 	_, err = d.ReadHistory(ctx, bob.ID, alice.ID, hist[0].LocalID)
 	require.NoError(t, err)
 
-	dialogs, _ = d.GetDialogs(ctx, bob.ID, 100)
+	dialogs, _ = d.GetDialogs(ctx, bob.ID, teled.AllFolders, 100)
 	require.Equal(t, 0, dialogs[0].UnreadCount)
 	require.Equal(t, hist[0].LocalID, dialogs[0].ReadInboxMaxID)
 
@@ -370,7 +370,7 @@ func TestDBReadOutbox(t *testing.T) {
 	require.NoError(t, err)
 
 	// Before Bob reads: Alice's dialog shows no outbox read.
-	dlgs, err := d.GetDialogs(ctx, alice.ID, 10)
+	dlgs, err := d.GetDialogs(ctx, alice.ID, teled.AllFolders, 10)
 	require.NoError(t, err)
 	require.Len(t, dlgs, 1)
 	require.Zero(t, dlgs[0].ReadOutboxMaxID)
@@ -380,7 +380,7 @@ func TestDBReadOutbox(t *testing.T) {
 	require.NoError(t, err)
 
 	// Now Alice's dialog reports the peer read up to her message.
-	dlgs, err = d.GetDialogs(ctx, alice.ID, 10)
+	dlgs, err = d.GetDialogs(ctx, alice.ID, teled.AllFolders, 10)
 	require.NoError(t, err)
 	require.Equal(t, sent.SenderLocalID, dlgs[0].ReadOutboxMaxID)
 }

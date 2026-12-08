@@ -21,6 +21,15 @@ const (
 	UpdateReadInbox  = "readinbox"  // inbox read; Extra carries peer and max id
 	UpdateReadOutbox = "readoutbox" // a peer read the caller's messages; Extra carries peer and max id
 	UpdatePin        = "pin"        // messages pinned or unpinned; Extra carries peer, local ids and the state
+	UpdateFolder     = "folder"     // dialogs moved between folders; Extra carries the peers and their folders
+)
+
+// Dialog folders. Telegram has the main list and the archive.
+const (
+	FolderMain    = 0
+	FolderArchive = 1
+	// AllFolders asks GetDialogs for the dialogs of every folder.
+	AllFolders = -1
 )
 
 // ReadResult is the outcome of ReadHistory: the caller's own inbox read plus the
@@ -86,6 +95,28 @@ type pinExtra struct {
 	Peer   int64   `json:"peer"`
 	IDs    []int64 `json:"ids"`
 	Pinned bool    `json:"pinned"`
+}
+
+// EncodeFolders encodes the dialogs of a folder update into an
+// UpdateLogEntry Extra payload. DecodeFolders is its inverse.
+func EncodeFolders(peers []FolderPeer) []byte {
+	b, _ := json.Marshal(folderExtra{Peers: peers})
+	return b
+}
+
+// DecodeFolders extracts the dialogs and their folders from a folder log
+// entry's Extra.
+func DecodeFolders(extra []byte) []FolderPeer {
+	var f folderExtra
+
+	_ = json.Unmarshal(extra, &f)
+
+	return f.Peers
+}
+
+// folderExtra is the Extra payload for a folder update.
+type folderExtra struct {
+	Peers []FolderPeer `json:"peers"`
 }
 
 // deleteExtra is the Extra payload for a delete update.
@@ -214,8 +245,15 @@ type DB interface {
 	// was deleted.
 	MessageByLocal(ctx context.Context, self, localID int64) (Message, bool, error)
 
-	// GetDialogs returns the caller's conversations, newest activity first.
-	GetDialogs(ctx context.Context, self int64, limit int) ([]Dialog, error)
+	// GetDialogs returns the caller's conversations in a folder (or, with
+	// AllFolders, in any), newest activity first.
+	GetDialogs(ctx context.Context, self int64, folderID, limit int) ([]Dialog, error)
+	// EditPeerFolders moves the caller's dialogs between folders, allocating
+	// and logging one pts per dialog, and returns the last pts.
+	EditPeerFolders(ctx context.Context, self int64, peers []FolderPeer) (pts int, err error)
+	// DialogFolders returns the folder of each of the caller's dialogs that is
+	// not in the main list.
+	DialogFolders(ctx context.Context, self int64) (map[int64]int, error)
 
 	// SaveDraft stores (or, when text is blank, clears) the caller's draft for a
 	// peer and returns its date. A cleared draft returns a zero time.

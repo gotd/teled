@@ -43,6 +43,7 @@ type DB struct {
 	tempKeys   map[[8]byte]memTempKey
 	phoneCodes map[string]memPhoneCode
 	drafts     map[int64]map[int64]teled.Draft   // userID -> peerID -> draft
+	folders    map[int64]map[int64]int           // userID -> peerID -> folder, absent for the main list
 	contacts   map[int64]map[int64]teled.Contact // ownerID -> contactID -> contact
 	botStates  map[int64]teled.BotFatherState
 	// botCommands is keyed by botID|scope|lang; a present (possibly empty) value
@@ -117,6 +118,7 @@ func NewDB() *DB {
 		tempKeys:    make(map[[8]byte]memTempKey),
 		phoneCodes:  make(map[string]memPhoneCode),
 		drafts:      make(map[int64]map[int64]teled.Draft),
+		folders:     make(map[int64]map[int64]int),
 		contacts:    make(map[int64]map[int64]teled.Contact),
 		botStates:   make(map[int64]teled.BotFatherState),
 		botCommands: make(map[string][]teled.BotCommand),
@@ -640,6 +642,14 @@ func (d *DB) SendMessage(_ context.Context, out teled.Outgoing) (teled.SentMessa
 		sent.RecipientLocalID, sent.RecipientPts = d.allocate(peerID)
 		d.putRef(peerID, &memRef{localID: sent.RecipientLocalID, globalID: m.globalID, out: false, unread: true})
 		d.logUpdate(peerID, sent.RecipientPts, 1, teled.UpdateNew, &gid, nil)
+
+		// An incoming message brings the chat back from the archive.
+		if d.folders[peerID][fromID] != teled.FolderMain {
+			delete(d.folders[peerID], fromID)
+			sent.RecipientFolderPts = d.allocatePts(peerID, 1)
+			d.logUpdate(peerID, sent.RecipientFolderPts, 1, teled.UpdateFolder, nil,
+				teled.EncodeFolders([]teled.FolderPeer{{PeerUserID: fromID, FolderID: teled.FolderMain}}))
+		}
 	}
 
 	return sent, nil
@@ -1102,8 +1112,50 @@ func (d *DB) PinnedMessages(_ context.Context, self, peer int64, limit int) ([]t
 
 // --- dialogs -------------------------------------------------------------
 
-// GetDialogs returns the caller's conversations, newest activity first.
-func (d *DB) GetDialogs(_ context.Context, self int64, limit int) ([]teled.Dialog, error) {
+// EditPeerFolders moves the caller's dialogs between folders.
+func (d *DB) EditPeerFolders(_ context.Context, self int64, peers []teled.FolderPeer) (int, error) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+
+	if len(peers) == 0 {
+		return d.users[self].pts, nil
+	}
+
+	for _, p := range peers {
+		if p.FolderID == teled.FolderMain {
+			delete(d.folders[self], p.PeerUserID)
+			continue
+		}
+
+		if d.folders[self] == nil {
+			d.folders[self] = make(map[int64]int)
+		}
+
+		d.folders[self][p.PeerUserID] = p.FolderID
+	}
+
+	pts := d.allocatePts(self, len(peers))
+	d.logUpdate(self, pts, len(peers), teled.UpdateFolder, nil, teled.EncodeFolders(peers))
+
+	return pts, nil
+}
+
+// DialogFolders returns the folder of each dialog not in the main list.
+func (d *DB) DialogFolders(_ context.Context, self int64) (map[int64]int, error) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+
+	out := make(map[int64]int, len(d.folders[self]))
+	for peer, folder := range d.folders[self] {
+		out[peer] = folder
+	}
+
+	return out, nil
+}
+
+// GetDialogs returns the caller's conversations in a folder (or, with
+// AllFolders, in any), newest activity first.
+func (d *DB) GetDialogs(_ context.Context, self int64, folderID, limit int) ([]teled.Dialog, error) {
 	d.mu.Lock()
 	defer d.mu.Unlock()
 
@@ -1153,7 +1205,13 @@ func (d *DB) GetDialogs(_ context.Context, self int64, limit int) ([]teled.Dialo
 	}
 
 	dialogs := make([]teled.Dialog, 0, len(byPeer))
+
 	for _, dl := range byPeer {
+		dl.FolderID = d.folders[self][dl.PeerUserID]
+		if folderID != teled.AllFolders && dl.FolderID != folderID {
+			continue
+		}
+
 		dialogs = append(dialogs, *dl)
 	}
 

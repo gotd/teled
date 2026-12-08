@@ -69,6 +69,13 @@ type Dialog struct {
 	ReadOutboxMaxID int64 // max of the owner's outgoing ids the peer has read
 	UnreadCount     int
 	Draft           *Draft // unsent draft for this conversation, nil when none
+	FolderID        int    // FolderMain or FolderArchive
+}
+
+// FolderPeer is a dialog with the folder it is in.
+type FolderPeer struct {
+	PeerUserID int64 `json:"peer"`
+	FolderID   int   `json:"folder"`
 }
 
 // Draft is a saved, unsent message for a conversation.
@@ -135,4 +142,8 @@ type SentMessage struct {
 	RecipientLocalID int64
 	RecipientPts     int
 	SelfChat         bool // true when sender == peer (no separate recipient copy)
+	// RecipientFolderPts is the recipient's pts for taking the chat out of
+	// their archive, which an incoming message does; 0 when it was not
+	// archived.
+	RecipientFolderPts int
 }

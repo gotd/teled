@@ -89,6 +89,13 @@ func (h *Handler) updatesGetDifference(ctx context.Context, req *tg.UpdatesGetDi
 			userIDs[peer] = struct{}{}
 
 			otherUpdates = append(otherUpdates, pinnedUpdate(peer, ids, pinned, e.Pts, e.PtsCount))
+		case teled.UpdateFolder:
+			peers := teled.DecodeFolders(e.Extra)
+			for _, p := range peers {
+				userIDs[p.PeerUserID] = struct{}{}
+			}
+
+			otherUpdates = append(otherUpdates, folderUpdate(peers, e.Pts, e.PtsCount))
 		case teled.UpdateReadOutbox:
 			peer, maxID := teled.DecodeRead(e.Extra)
 			userIDs[peer] = struct{}{}
