@@ -256,7 +256,12 @@ func (h *Handler) messagesEditMessage(ctx context.Context, req *tg.MessagesEditM
 		return nil, err
 	}
 
-	res, err := h.db.EditMessage(ctx, caller.ID, int64(req.ID), req.Message)
+	entities, err := encodeEntities(req.Entities)
+	if err != nil {
+		return nil, tgerr.New(400, "ENTITY_BOUNDS_INVALID")
+	}
+
+	res, err := h.db.EditMessage(ctx, caller.ID, int64(req.ID), req.Message, entities)
 	if err != nil {
 		if errors.Is(err, teled.ErrMessageID) {
 			return nil, tgerr.New(400, "MESSAGE_ID_INVALID")
@@ -265,16 +270,17 @@ func (h *Handler) messagesEditMessage(ctx context.Context, req *tg.MessagesEditM
 		return nil, h.internal(ctx, "edit message", err)
 	}
 
-	edited := dmMessage(teled.Message{
-		LocalID: res.SelfLocalID, FromUserID: caller.ID, PeerUserID: peer.ID,
-		Out: true, Text: req.Message, Date: res.Date, EditDate: res.EditDate,
-	})
+	edited, err := h.view(ctx, caller.ID, res.GlobalID)
+	if err != nil {
+		return nil, h.internal(ctx, "edited message", err)
+	}
 
 	if res.PeerLocalID != 0 {
-		peerView := dmMessage(teled.Message{
-			LocalID: res.PeerLocalID, FromUserID: caller.ID, PeerUserID: caller.ID,
-			Out: false, Text: req.Message, Date: res.Date, EditDate: res.EditDate,
-		})
+		peerView, err := h.view(ctx, peer.ID, res.GlobalID)
+		if err != nil {
+			return nil, h.internal(ctx, "edited message", err)
+		}
+
 		h.push(ctx, peer.ID,
 			[]tg.UserClass{h.tgUser(caller, false), h.tgUser(peer, true)},
 			int(res.EditDate.Unix()),

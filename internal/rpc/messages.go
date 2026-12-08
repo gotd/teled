@@ -1,6 +1,8 @@
 package rpc
 
 import (
+	"github.com/go-faster/errors"
+
 	"context"
 	"slices"
 	"sort"
@@ -31,21 +33,29 @@ func (h *Handler) messagesSendMessage(ctx context.Context, req *tg.MessagesSendM
 		return nil, err
 	}
 
-	sent, err := h.db.SendMessage(ctx, caller.ID, peer.ID, req.Message, req.RandomID, 0)
+	entities, err := encodeEntities(req.Entities)
+	if err != nil {
+		return nil, tgerr.New(400, "ENTITY_BOUNDS_INVALID")
+	}
+
+	sent, err := h.db.SendMessage(ctx, teled.Outgoing{
+		FromID:         caller.ID,
+		PeerID:         peer.ID,
+		Text:           req.Message,
+		Entities:       entities,
+		RandomID:       req.RandomID,
+		ReplyToLocalID: replyToID(req.ReplyTo),
+	})
 	if err != nil {
 		return nil, h.internal(ctx, "send message", err)
 	}
 
-	out := dmMessage(teled.Message{
-		LocalID:    sent.SenderLocalID,
-		FromUserID: caller.ID,
-		PeerUserID: peer.ID,
-		Out:        true,
-		Text:       req.Message,
-		Date:       sent.Date,
-	})
+	out, err := h.view(ctx, caller.ID, sent.GlobalID)
+	if err != nil {
+		return nil, h.internal(ctx, "sent message", err)
+	}
 
-	h.deliver(ctx, caller, peer, sent, req.Message)
+	h.deliver(ctx, caller, peer, sent)
 
 	// BotFather answers DMs to it inline: its replies are persisted and pushed
 	// before this RPC returns, so they are immediately visible in history.
@@ -61,6 +71,29 @@ func (h *Handler) messagesSendMessage(ctx context.Context, req *tg.MessagesSendM
 		Users: []tg.UserClass{h.tgUser(caller, true), h.tgUser(peer, false)},
 		Date:  int(sent.Date.Unix()),
 	}, nil
+}
+
+// replyToID returns the id of the message replied to, 0 when not a reply.
+func replyToID(r tg.InputReplyToClass) int64 {
+	if r, ok := r.(*tg.InputReplyToMessage); ok {
+		return int64(r.ReplyToMsgID)
+	}
+
+	return 0
+}
+
+// view returns userID's copy of a stored message.
+func (h *Handler) view(ctx context.Context, userID, globalID int64) (*tg.Message, error) {
+	m, ok, err := h.db.MessageByGlobal(ctx, userID, globalID)
+	if err != nil {
+		return nil, err
+	}
+
+	if !ok {
+		return nil, errors.Errorf("message %d has no copy for user %d", globalID, userID)
+	}
+
+	return dmMessage(m), nil
 }
 
 // push best-effort delivers updates to a user's live sessions.
@@ -84,22 +117,32 @@ func (h *Handler) push(ctx context.Context, userID int64, users []tg.UserClass, 
 }
 
 // deliver best-effort pushes the new message to the recipient's live sessions.
-func (h *Handler) deliver(ctx context.Context, from, peer teled.User, sent teled.SentMessage, text string) {
+// others are further users the message mentions (the author of a forward).
+func (h *Handler) deliver(ctx context.Context, from, peer teled.User, sent teled.SentMessage, others ...int64) {
 	if sent.SelfChat {
 		return
 	}
 
-	incoming := dmMessage(teled.Message{
-		LocalID:    sent.RecipientLocalID,
-		FromUserID: from.ID,
-		PeerUserID: from.ID,
-		Out:        false,
-		Text:       text,
-		Date:       sent.Date,
-	})
-	h.push(ctx, peer.ID,
-		[]tg.UserClass{h.tgUser(from, false), h.tgUser(peer, true)},
-		int(sent.Date.Unix()),
+	incoming, err := h.view(ctx, peer.ID, sent.GlobalID)
+	if err != nil {
+		log.For(h.lg).Error(ctx, "deliver", log.Error(err))
+		return
+	}
+
+	users := []tg.UserClass{h.tgUser(from, false), h.tgUser(peer, true)}
+
+	if len(others) > 0 {
+		more, err := h.db.UsersByIDs(ctx, others)
+		if err != nil {
+			log.For(h.lg).Error(ctx, "deliver users", log.Error(err))
+		}
+
+		for _, u := range more {
+			users = append(users, h.tgUser(u, u.ID == peer.ID))
+		}
+	}
+
+	h.push(ctx, peer.ID, users, int(sent.Date.Unix()),
 		&tg.UpdateNewMessage{Message: incoming, Pts: sent.RecipientPts, PtsCount: 1},
 	)
 }

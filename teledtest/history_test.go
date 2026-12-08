@@ -21,9 +21,9 @@ func backends(t *testing.T, f func(t *testing.T, srv *teledtest.Server)) {
 	t.Run("PostgreSQL", func(t *testing.T) { f(t, teledtest.New(t)) })
 }
 
-// dm signs up two accounts, makes the second known to the first and sends
-// n messages "m1".."mn" from the first to the second.
-func dm(ctx context.Context, t *testing.T, srv *teledtest.Server, n int) (from, to *session.StorageMemory, fromUser *tg.User) {
+// dm signs up two accounts and sends n messages "m1".."mn" from the first
+// to the second.
+func dm(ctx context.Context, t *testing.T, srv *teledtest.Server, n int) (from, to *session.StorageMemory, fromUser, toUser *tg.User) {
 	t.Helper()
 
 	from, to = &session.StorageMemory{}, &session.StorageMemory{}
@@ -32,7 +32,7 @@ func dm(ctx context.Context, t *testing.T, srv *teledtest.Server, n int) (from, 
 
 	fromUser, err = srv.SignUp(ctx, from, "+15550003333", "Биба")
 	require.NoError(t, err)
-	toUser, err := srv.SignUp(ctx, to, "+15550004444", "Боба")
+	toUser, err = srv.SignUp(ctx, to, "+15550004444", "Боба")
 	require.NoError(t, err)
 
 	require.NoError(t, srv.Run(ctx, from, func(api *tg.Client) error {
@@ -49,7 +49,7 @@ func dm(ctx context.Context, t *testing.T, srv *teledtest.Server, n int) (from, 
 		return nil
 	}))
 
-	return from, to, fromUser
+	return from, to, fromUser, toUser
 }
 
 func texts(t *testing.T, r tg.MessagesMessagesClass) []string {
@@ -72,7 +72,7 @@ func TestHistoryOffsets(t *testing.T) {
 		ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
 		defer cancel()
 
-		_, to, fromUser := dm(ctx, t, srv, 30)
+		_, to, fromUser, _ := dm(ctx, t, srv, 30)
 		peer := &tg.InputPeerUser{UserID: fromUser.ID, AccessHash: fromUser.AccessHash}
 
 		require.NoError(t, srv.Run(ctx, to, func(api *tg.Client) error {
@@ -114,7 +114,7 @@ func TestDeleteReachesPeer(t *testing.T) {
 		ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
 		defer cancel()
 
-		from, to, fromUser := dm(ctx, t, srv, 3)
+		from, to, fromUser, _ := dm(ctx, t, srv, 3)
 
 		var state *tg.UpdatesState
 

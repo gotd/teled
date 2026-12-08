@@ -46,7 +46,7 @@ func (h *Handler) handleBotFather(ctx context.Context, caller, botFather teled.U
 	}
 
 	for _, reply := range replies {
-		sent, err := h.db.SendMessage(ctx, botFather.ID, caller.ID, reply, 0, 0)
+		sent, err := h.db.SendMessage(ctx, teled.Outgoing{FromID: botFather.ID, PeerID: caller.ID, Text: reply})
 		if err != nil {
 			log.For(h.lg).Error(ctx, "botfather reply", log.Error(err))
 			return

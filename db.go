@@ -152,8 +152,7 @@ type DB interface {
 
 	// SendMessage persists a DM atomically: the canonical message plus a
 	// per-account ref (with its own local id and pts) for sender and recipient.
-	// A non-zero mediaFileID attaches stored media.
-	SendMessage(ctx context.Context, fromID, peerID int64, text string, randomID, mediaFileID int64) (SentMessage, error)
+	SendMessage(ctx context.Context, msg Outgoing) (SentMessage, error)
 	// GetHistory returns up to limit messages between self and peer, newest
 	// first. When offsetID > 0 only messages with a smaller local id return.
 	GetHistory(ctx context.Context, self, peer, offsetID int64, limit int) ([]Message, error)
@@ -164,16 +163,19 @@ type DB interface {
 	// query (case-insensitive substring), newest first, up to limit. An empty
 	// query returns nothing.
 	SearchMessages(ctx context.Context, self, peer int64, query string, limit int) ([]Message, error)
-	// EditMessage updates the text of a message the caller sent, returning the
-	// data needed to emit edit updates to both participants. It returns
-	// ErrMessageID when the message does not exist or the caller is not its
-	// sender.
-	EditMessage(ctx context.Context, self, localID int64, text string) (EditResult, error)
+	// EditMessage updates the text and entities (TL-encoded, nil to detect)
+	// of a message the caller sent, returning the data needed to emit edit
+	// updates to both participants. It returns ErrMessageID when the message
+	// does not exist or the caller is not its sender.
+	EditMessage(ctx context.Context, self, localID int64, text string, entities []byte) (EditResult, error)
 	// DeleteMessages marks the caller's messages (by local id) deleted, for
 	// both participants, and allocates a pts covering them to each.
 	DeleteMessages(ctx context.Context, self int64, localIDs []int64) (DeleteResult, error)
 	// MessageByGlobal returns the caller's view of a message by its canonical id.
 	MessageByGlobal(ctx context.Context, self, globalID int64) (Message, bool, error)
+	// MessageByLocal returns the caller's message by its local id, unless it
+	// was deleted.
+	MessageByLocal(ctx context.Context, self, localID int64) (Message, bool, error)
 
 	// GetDialogs returns the caller's conversations, newest activity first.
 	GetDialogs(ctx context.Context, self int64, limit int) ([]Dialog, error)
