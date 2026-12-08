@@ -48,6 +48,8 @@ func fullPinned(ctx context.Context, t *testing.T, api *tg.Client, u *tg.User) i
 	full, err := api.UsersGetFullUser(ctx, &tg.InputUser{UserID: u.ID, AccessHash: u.AccessHash})
 	require.NoError(t, err)
 
+	require.True(t, full.FullUser.CanPinMessage, "can_pin_message")
+
 	id, _ := full.FullUser.GetPinnedMsgID()
 
 	return id

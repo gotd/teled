@@ -97,6 +97,10 @@ func (h *Handler) usersGetFullUser(ctx context.Context, id tg.InputUserClass) (*
 	}
 
 	if loggedIn {
+		// Anyone may pin messages in a private chat; Telegram Desktop hides
+		// "Pin" in a DM without this flag.
+		full.CanPinMessage = true
+
 		// The newest message pinned in the caller's DM with the user.
 		pinned, err := h.db.PinnedMessages(ctx, caller.ID, target.ID, 1)
 		if err != nil {
