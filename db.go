@@ -204,6 +204,10 @@ type DB interface {
 	// PinnedMessages returns the caller's pinned messages with peer, newest
 	// first, up to limit.
 	PinnedMessages(ctx context.Context, self, peer int64, limit int) ([]Message, error)
+	// SetReaction sets the caller's reaction to their message (by local id),
+	// replacing any earlier one; an empty emoji removes it. It returns
+	// ErrMessageID when the caller has no such message.
+	SetReaction(ctx context.Context, self, localID int64, emoji string) (ReactionResult, error)
 	// MessageByGlobal returns the caller's view of a message by its canonical id.
 	MessageByGlobal(ctx context.Context, self, globalID int64) (Message, bool, error)
 	// MessageByLocal returns the caller's message by its local id, unless it

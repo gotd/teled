@@ -168,6 +168,10 @@ func dmMessage(m teled.Message) *tg.Message {
 		msg.SetFwdFrom(fwd)
 	}
 
+	if len(m.Reactions) > 0 {
+		msg.SetReactions(messageReactions(m.Reactions))
+	}
+
 	ents := decodeEntities(m.Entities)
 	if m.Entities == nil {
 		ents = messageEntities(m.Text)

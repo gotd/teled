@@ -26,6 +26,25 @@ type Message struct {
 	FwdDate       time.Time // original send time of a forwarded message
 
 	Pinned bool // pinned by (or for) the viewer
+	// Reactions are the participants' reactions, newest first.
+	Reactions []Reaction
+}
+
+// Reaction is one user's reaction to a message. A user has at most one
+// reaction per message.
+type Reaction struct {
+	UserID int64
+	Emoji  string
+	Date   time.Time
+	My     bool // the reaction is the viewer's own
+}
+
+// ReactionResult is the outcome of setting a reaction: the message as each
+// participant knows it.
+type ReactionResult struct {
+	GlobalID    int64
+	PeerUserID  int64
+	PeerLocalID int64 // 0 when the peer has no copy (self-chat)
 }
 
 // Outgoing is a DM to persist.

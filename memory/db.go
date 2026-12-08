@@ -74,6 +74,13 @@ type memMessage struct {
 	fwdFrom     int64 // original sender of a forwarded message, 0 otherwise
 	fwdDate     time.Time
 	deleted     bool
+	reactions   map[int64]memReaction // user id -> reaction
+}
+
+// memReaction is one user's reaction to a message.
+type memReaction struct {
+	emoji string
+	date  time.Time
 }
 
 // memRef is one participant's view of a canonical message.
@@ -667,6 +674,21 @@ func (d *DB) message(self int64, r *memRef, m *memMessage) teled.Message {
 		Pinned: r.pinned,
 	}
 
+	for userID, rc := range m.reactions {
+		msg.Reactions = append(msg.Reactions, teled.Reaction{
+			UserID: userID, Emoji: rc.emoji, Date: rc.date, My: userID == self,
+		})
+	}
+
+	sort.Slice(msg.Reactions, func(i, j int) bool {
+		a, b := msg.Reactions[i], msg.Reactions[j]
+		if !a.Date.Equal(b.Date) {
+			return a.Date.After(b.Date)
+		}
+
+		return a.UserID < b.UserID
+	})
+
 	if m.replyTo != 0 {
 		if rr, ok := d.refByGlobal(self, m.replyTo); ok {
 			msg.ReplyToLocalID = rr.localID
@@ -1013,6 +1035,41 @@ func (d *DB) PinMessage(_ context.Context, self, localID int64, pinned, oneSide 
 		pts := d.allocatePts(peer, 1)
 		d.logUpdate(peer, pts, 1, teled.UpdatePin, nil, teled.EncodePinned(self, []int64{pr.localID}, pinned))
 		res.Peers = append(res.Peers, teled.PeerPinned{UserID: peer, LocalID: pr.localID, Pts: pts})
+	}
+
+	return res, nil
+}
+
+// SetReaction sets (or, with an empty emoji, removes) the caller's reaction.
+func (d *DB) SetReaction(_ context.Context, self, localID int64, emoji string) (teled.ReactionResult, error) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+
+	r, ok := d.refs[self][localID]
+	if !ok {
+		return teled.ReactionResult{}, teled.ErrMessageID
+	}
+
+	m := d.messages[r.globalID]
+	if m == nil || m.deleted {
+		return teled.ReactionResult{}, teled.ErrMessageID
+	}
+
+	if emoji == "" {
+		delete(m.reactions, self)
+	} else {
+		if m.reactions == nil {
+			m.reactions = make(map[int64]memReaction)
+		}
+
+		m.reactions[self] = memReaction{emoji: emoji, date: time.Now()}
+	}
+
+	res := teled.ReactionResult{GlobalID: m.globalID, PeerUserID: other(self, m)}
+	if res.PeerUserID != self {
+		if pr, ok := d.refByGlobal(res.PeerUserID, m.globalID); ok {
+			res.PeerLocalID = pr.localID
+		}
 	}
 
 	return res, nil

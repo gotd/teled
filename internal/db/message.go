@@ -2,6 +2,7 @@ package db
 
 import (
 	"context"
+	"encoding/json"
 	"strconv"
 	"strings"
 	"time"
@@ -155,6 +156,11 @@ const messageSelect = `
 SELECT r.message_id, r.out, m.global_id, m.from_user_id, m.text, m.date, m.edit_date, m.random_id,
        CASE WHEN m.from_user_id = $1 THEN m.peer_user_id ELSE m.from_user_id END AS other,
        m.entities, rr.message_id, m.fwd_from_user_id, m.fwd_date, r.pinned,
+       (SELECT jsonb_agg(jsonb_build_object(
+                   'user_id', x.user_id, 'emoji', x.reaction, 'my', x.user_id = $1,
+                   'date', floor(extract(epoch FROM x.date))::bigint)
+               ORDER BY x.date DESC, x.user_id)
+        FROM message_reactions x WHERE x.global_id = m.global_id) AS reactions,
        f.id, f.owner_user_id, f.access_hash, f.object_key, f.size, f.mime, f.sha256, f.file_reference, f.kind, f.created_at
 FROM message_refs r
 JOIN messages m ON m.global_id = r.global_id
@@ -182,6 +188,8 @@ func scanMessage(rows pgx.Rows) (teled.Message, error) {
 		replyTo  *int64
 		fwdFrom  *int64
 		fwdDate  *time.Time
+		// reactions is a JSON array of reactionRow, NULL when none.
+		reactions []byte
 		// Nullable media columns: a LEFT JOIN miss yields all NULLs.
 		fileID    *int64
 		ownerID   *int64
@@ -197,7 +205,7 @@ func scanMessage(rows pgx.Rows) (teled.Message, error) {
 
 	if err := rows.Scan(
 		&m.LocalID, &m.Out, &m.GlobalID, &m.FromUserID, &m.Text, &m.Date, &editDate, &m.RandomID, &m.PeerUserID,
-		&m.Entities, &replyTo, &fwdFrom, &fwdDate, &m.Pinned,
+		&m.Entities, &replyTo, &fwdFrom, &fwdDate, &m.Pinned, &reactions,
 		&fileID, &ownerID, &accessH, &objectKey, &size, &mime, &sha, &fileRef, &kind, &createdAt,
 	); err != nil {
 		return teled.Message{}, err
@@ -205,6 +213,19 @@ func scanMessage(rows pgx.Rows) (teled.Message, error) {
 
 	if editDate != nil {
 		m.EditDate = *editDate
+	}
+
+	if len(reactions) > 0 {
+		var rows []reactionRow
+		if err := json.Unmarshal(reactions, &rows); err != nil {
+			return teled.Message{}, errors.Wrap(err, "reactions")
+		}
+
+		for _, r := range rows {
+			m.Reactions = append(m.Reactions, teled.Reaction{
+				UserID: r.UserID, Emoji: r.Emoji, Date: time.Unix(r.Date, 0), My: r.My,
+			})
+		}
 	}
 
 	m.ReplyToLocalID = deref(replyTo)
@@ -227,6 +248,14 @@ func scanMessage(rows pgx.Rows) (teled.Message, error) {
 	}
 
 	return m, nil
+}
+
+// reactionRow is one element of messageSelect's reactions column.
+type reactionRow struct {
+	UserID int64  `json:"user_id"`
+	Emoji  string `json:"emoji"`
+	Date   int64  `json:"date"`
+	My     bool   `json:"my"`
 }
 
 // deref returns the pointed-to value or the zero value for nil.

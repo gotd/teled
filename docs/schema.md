@@ -179,6 +179,21 @@ inside the send transaction.
 `pinned` is per participant: `messages.updatePinnedMessage` sets it on both
 refs, or only on the caller's with `pm_oneside`.
 
+## message_reactions
+
+Reactions to a message, shared by both participants of a DM: one per user,
+a new one replaces the old (`messages.sendReaction`).
+
+| Column    | Type        | Constraints                                       |
+|-----------|-------------|---------------------------------------------------|
+| global_id | BIGINT      | NOT NULL, PK, FK → messages(global_id) ON DELETE CASCADE |
+| user_id   | BIGINT      | NOT NULL, PK, FK → users(id) ON DELETE CASCADE    |
+| reaction  | TEXT        | NOT NULL (the emoji)                              |
+| date      | TIMESTAMPTZ | NOT NULL DEFAULT now()                            |
+
+Reaction changes carry no pts, as in Telegram, so they are not in
+`updates_log`.
+
 ## files
 
 Media metadata. Blob bytes live in the `ObjectStore` under `object_key`.
