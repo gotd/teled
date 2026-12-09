@@ -25,7 +25,7 @@ func draftMessage(d teled.Draft) *tg.DraftMessage {
 
 // draftUpdate builds an UpdateDraftMessage for a peer.
 func draftUpdate(peerID int64, draft tg.DraftMessageClass) *tg.UpdateDraftMessage {
-	upd := &tg.UpdateDraftMessage{Peer: &tg.PeerUser{UserID: peerID}, Draft: draft}
+	upd := &tg.UpdateDraftMessage{Peer: tgPeer(peerID), Draft: draft}
 	upd.SetFlags()
 
 	return upd
@@ -39,26 +39,24 @@ func (h *Handler) messagesSaveDraft(ctx context.Context, req *tg.MessagesSaveDra
 		return false, err
 	}
 
-	peer, err := h.resolvePeerUser(ctx, caller, req.Peer)
+	peer, err := h.resolvePeer(ctx, caller, req.Peer)
 	if err != nil {
 		return false, err
 	}
 
-	date, err := h.db.SaveDraft(ctx, caller.ID, peer.ID, req.Message)
+	date, err := h.db.SaveDraft(ctx, caller.ID, peer.key, req.Message)
 	if err != nil {
 		return false, h.internal(ctx, "save draft", err)
 	}
 
 	var draft tg.DraftMessageClass = &tg.DraftMessageEmpty{}
 	if strings.TrimSpace(req.Message) != "" {
-		draft = draftMessage(teled.Draft{PeerUserID: peer.ID, Text: req.Message, Date: date})
+		draft = draftMessage(teled.Draft{Peer: peer.key, Text: req.Message, Date: date})
 	}
 
-	h.push(ctx, caller.ID,
-		[]tg.UserClass{h.tgUser(caller, true), h.tgUser(peer, false)},
-		int(time.Now().Unix()),
-		draftUpdate(peer.ID, draft),
-	)
+	e := newEntities()
+	e.peer(peer.key)
+	h.pushWith(ctx, caller.ID, int(time.Now().Unix()), e, draftUpdate(peer.key, draft))
 
 	return true, nil
 }
@@ -77,21 +75,17 @@ func (h *Handler) messagesGetAllDrafts(ctx context.Context) (tg.UpdatesClass, er
 	}
 
 	updates := make([]tg.UpdateClass, 0, len(drafts))
-	users := []tg.UserClass{h.tgUser(caller, true)}
-	seen := map[int64]bool{caller.ID: true}
+	e := newEntities()
 
 	for _, d := range drafts {
-		updates = append(updates, draftUpdate(d.PeerUserID, draftMessage(d)))
-
-		if seen[d.PeerUserID] {
-			continue
-		}
-
-		if u, ok, err := h.db.UserByID(ctx, d.PeerUserID); err == nil && ok {
-			users = append(users, h.tgUser(*u, false))
-			seen[d.PeerUserID] = true
-		}
+		updates = append(updates, draftUpdate(d.Peer, draftMessage(d)))
+		e.peer(d.Peer)
 	}
 
-	return &tg.Updates{Updates: updates, Users: users, Date: int(time.Now().Unix())}, nil
+	users, chats, err := h.resolve(ctx, caller.ID, e)
+	if err != nil {
+		return nil, h.internal(ctx, "draft entities", err)
+	}
+
+	return &tg.Updates{Updates: updates, Users: users, Chats: chats, Date: int(time.Now().Unix())}, nil
 }

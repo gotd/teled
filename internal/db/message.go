@@ -67,8 +67,30 @@ func (db *DB) SendMessage(ctx context.Context, out teled.Outgoing) (teled.SentMe
 
 	var sent teled.SentMessage
 
-	fromID, peerID := out.FromID, out.PeerID
-	sent.SelfChat = fromID == peerID
+	fromID := out.FromID
+
+	// The recipients: the peer of a private chat, the other members of a
+	// group.
+	var (
+		peerUser, peerChat *int64
+		recipients         []int64
+	)
+
+	if chatID, ok := teled.PeerChat(out.PeerID); ok {
+		peerChat = &chatID
+
+		recipients, err = chatRecipients(ctx, tx, chatID, fromID)
+		if err != nil {
+			return teled.SentMessage{}, err
+		}
+	} else {
+		peerUser = &out.PeerID
+		sent.SelfChat = fromID == out.PeerID
+
+		if !sent.SelfChat {
+			recipients = []int64{out.PeerID}
+		}
+	}
 
 	var replyTo *int64
 
@@ -97,11 +119,11 @@ func (db *DB) SendMessage(ctx context.Context, out teled.Outgoing) (teled.SentMe
 	}
 
 	if err := tx.QueryRow(ctx,
-		`INSERT INTO messages (from_user_id, peer_user_id, text, random_id, media_file_id,
-		                       entities, reply_to_global_id, fwd_from_user_id, fwd_date, reply_markup)
-		 VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10) RETURNING global_id, date`,
-		fromID, peerID, out.Text, out.RandomID, nullable(out.MediaFileID),
-		out.Entities, replyTo, fwdFrom, fwdDate, out.ReplyMarkup,
+		`INSERT INTO messages (from_user_id, peer_user_id, peer_chat_id, text, random_id, media_file_id,
+		                       entities, reply_to_global_id, fwd_from_user_id, fwd_date, reply_markup, action)
+		 VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12) RETURNING global_id, date`,
+		fromID, peerUser, peerChat, out.Text, out.RandomID, nullable(out.MediaFileID),
+		out.Entities, replyTo, fwdFrom, fwdDate, out.ReplyMarkup, out.Action,
 	).Scan(&sent.GlobalID, &sent.Date); err != nil {
 		return teled.SentMessage{}, errors.Wrap(err, "insert message")
 	}
@@ -119,23 +141,32 @@ func (db *DB) SendMessage(ctx context.Context, out teled.Outgoing) (teled.SentMe
 		return teled.SentMessage{}, errors.Wrap(err, "log sender")
 	}
 
-	if !sent.SelfChat {
-		sent.RecipientLocalID, sent.RecipientPts, err = allocate(ctx, tx, peerID)
+	for _, userID := range recipients {
+		rc := teled.Recipient{UserID: userID}
+
+		rc.LocalID, rc.Pts, err = allocate(ctx, tx, userID)
 		if err != nil {
 			return teled.SentMessage{}, errors.Wrap(err, "allocate recipient")
 		}
 
-		if err := insertRef(ctx, tx, peerID, sent.RecipientLocalID, sent.GlobalID, false, true); err != nil {
+		if err := insertRef(ctx, tx, userID, rc.LocalID, sent.GlobalID, false, true); err != nil {
 			return teled.SentMessage{}, errors.Wrap(err, "recipient ref")
 		}
 
-		if err := logUpdate(ctx, tx, peerID, sent.RecipientPts, 1, updNewMessage, &sent.GlobalID, nil); err != nil {
+		if err := logUpdate(ctx, tx, userID, rc.Pts, 1, updNewMessage, &sent.GlobalID, nil); err != nil {
 			return teled.SentMessage{}, errors.Wrap(err, "log recipient")
 		}
 
-		if sent.RecipientFolderPts, err = unarchive(ctx, tx, peerID, fromID); err != nil {
+		key := fromID
+		if peerChat != nil {
+			key = teled.ChatPeer(*peerChat)
+		}
+
+		if rc.FolderPts, err = unarchive(ctx, tx, userID, key); err != nil {
 			return teled.SentMessage{}, errors.Wrap(err, "unarchive")
 		}
+
+		sent.Recipients = append(sent.Recipients, rc)
 	}
 
 	if err := tx.Commit(ctx); err != nil {
@@ -145,11 +176,47 @@ func (db *DB) SendMessage(ctx context.Context, out teled.Outgoing) (teled.SentMe
 	return sent, nil
 }
 
+// chatRecipients returns the members of a group but the sender, who must be
+// a member.
+func chatRecipients(ctx context.Context, tx pgx.Tx, chatID, fromID int64) ([]int64, error) {
+	rows, err := tx.Query(ctx,
+		`SELECT user_id FROM chat_members WHERE chat_id = $1 ORDER BY date, user_id`, chatID)
+	if err != nil {
+		return nil, errors.Wrap(err, "members")
+	}
+
+	ids, err := pgx.CollectRows(rows, pgx.RowTo[int64])
+	if err != nil {
+		return nil, errors.Wrap(err, "members")
+	}
+
+	var (
+		out    []int64
+		member bool
+	)
+
+	for _, id := range ids {
+		if id == fromID {
+			member = true
+
+			continue
+		}
+
+		out = append(out, id)
+	}
+
+	if !member {
+		return nil, teled.ErrChatID
+	}
+
+	return out, nil
+}
+
 // unarchive brings userID's chat with peer back to the main list, as an
 // incoming message does, returning the pts of that move; 0 when the chat was
 // not archived.
 func unarchive(ctx context.Context, tx pgx.Tx, userID, peer int64) (int, error) {
-	tag, err := tx.Exec(ctx, `DELETE FROM dialog_folders WHERE user_id = $1 AND peer_user_id = $2`, userID, peer)
+	tag, err := tx.Exec(ctx, `DELETE FROM dialog_folders WHERE user_id = $1 AND peer = $2`, userID, peer)
 	if err != nil {
 		return 0, errors.Wrap(err, "delete")
 	}
@@ -163,7 +230,7 @@ func unarchive(ctx context.Context, tx pgx.Tx, userID, peer int64) (int, error) 
 		return 0, errors.Wrap(err, "allocate")
 	}
 
-	extra := teled.EncodeFolders([]teled.FolderPeer{{PeerUserID: peer, FolderID: teled.FolderMain}})
+	extra := teled.EncodeFolders([]teled.FolderPeer{{Peer: peer, FolderID: teled.FolderMain}})
 	if err := logUpdate(ctx, tx, userID, pts, 1, updFolder, nil, extra); err != nil {
 		return 0, errors.Wrap(err, "log")
 	}
@@ -185,8 +252,9 @@ func insertRef(ctx context.Context, tx pgx.Tx, userID, localID, globalID int64, 
 // message re-renders identically to when it was sent.
 const messageSelect = `
 SELECT r.message_id, r.out, m.global_id, m.from_user_id, m.text, m.date, m.edit_date, m.random_id,
-       CASE WHEN m.from_user_id = $1 THEN m.peer_user_id ELSE m.from_user_id END AS other,
-       m.entities, rr.message_id, m.fwd_from_user_id, m.fwd_date, r.pinned, m.reply_markup,
+       CASE WHEN m.peer_chat_id IS NOT NULL THEN -m.peer_chat_id
+    WHEN m.from_user_id = $1 THEN m.peer_user_id ELSE m.from_user_id END AS other,
+       m.entities, rr.message_id, m.fwd_from_user_id, m.fwd_date, r.pinned, m.reply_markup, m.action,
        (SELECT jsonb_agg(jsonb_build_object(
                    'user_id', x.user_id, 'emoji', x.reaction, 'my', x.user_id = $1,
                    'date', floor(extract(epoch FROM x.date))::bigint)
@@ -201,7 +269,8 @@ LEFT JOIN message_refs rr ON rr.user_id = $1 AND rr.global_id = m.reply_to_globa
 
 // historySelect selects the conversation of $1 with $2.
 const historySelect = messageSelect + `WHERE r.user_id = $1 AND NOT m.deleted
-  AND (CASE WHEN m.from_user_id = $1 THEN m.peer_user_id ELSE m.from_user_id END) = $2`
+  AND (CASE WHEN m.peer_chat_id IS NOT NULL THEN -m.peer_chat_id
+    WHEN m.from_user_id = $1 THEN m.peer_user_id ELSE m.from_user_id END) = $2`
 
 // nullable maps a zero id to NULL.
 func nullable(id int64) *int64 {
@@ -235,8 +304,8 @@ func scanMessage(rows pgx.Rows) (teled.Message, error) {
 	)
 
 	if err := rows.Scan(
-		&m.LocalID, &m.Out, &m.GlobalID, &m.FromUserID, &m.Text, &m.Date, &editDate, &m.RandomID, &m.PeerUserID,
-		&m.Entities, &replyTo, &fwdFrom, &fwdDate, &m.Pinned, &m.ReplyMarkup, &reactions,
+		&m.LocalID, &m.Out, &m.GlobalID, &m.FromUserID, &m.Text, &m.Date, &editDate, &m.RandomID, &m.Peer,
+		&m.Entities, &replyTo, &fwdFrom, &fwdDate, &m.Pinned, &m.ReplyMarkup, &m.Action, &reactions,
 		&fileID, &ownerID, &accessH, &objectKey, &size, &mime, &sha, &fileRef, &kind, &createdAt,
 	); err != nil {
 		return teled.Message{}, err

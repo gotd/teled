@@ -28,7 +28,7 @@ func (h *Handler) messagesSendMessage(ctx context.Context, req *tg.MessagesSendM
 		return nil, err
 	}
 
-	peer, err := h.resolvePeerUser(ctx, caller, req.Peer)
+	peer, err := h.resolvePeer(ctx, caller, req.Peer)
 	if err != nil {
 		return nil, err
 	}
@@ -45,7 +45,7 @@ func (h *Handler) messagesSendMessage(ctx context.Context, req *tg.MessagesSendM
 
 	sent, err := h.db.SendMessage(ctx, teled.Outgoing{
 		FromID:         caller.ID,
-		PeerID:         peer.ID,
+		PeerID:         peer.key,
 		Text:           req.Message,
 		Entities:       entities,
 		RandomID:       req.RandomID,
@@ -53,30 +53,44 @@ func (h *Handler) messagesSendMessage(ctx context.Context, req *tg.MessagesSendM
 		ReplyMarkup:    markup,
 	})
 	if err != nil {
+		if errors.Is(err, teled.ErrChatID) {
+			return nil, tgerr.New(403, "CHAT_WRITE_FORBIDDEN")
+		}
+
 		return nil, h.internal(ctx, "send message", err)
 	}
 
-	out, err := h.view(ctx, caller.ID, sent.GlobalID)
+	h.deliver(ctx, sent)
+
+	// BotFather answers DMs to it inline: its replies are persisted and pushed
+	// before this RPC returns, so they are immediately visible in history.
+	if !peer.isChat && peer.user.ID == teled.BotFatherID {
+		h.handleBotFather(ctx, caller, peer.user, req.Message)
+	}
+
+	return h.sentUpdates(ctx, caller.ID, sent, req.RandomID)
+}
+
+// sentUpdates is the sender's result of a sent message.
+func (h *Handler) sentUpdates(ctx context.Context, self int64, sent teled.SentMessage, randomID int64) (*tg.Updates, error) {
+	m, ok, err := h.db.MessageByGlobal(ctx, self, sent.GlobalID)
 	if err != nil {
 		return nil, h.internal(ctx, "sent message", err)
 	}
 
-	h.deliver(ctx, caller, peer, sent)
-
-	// BotFather answers DMs to it inline: its replies are persisted and pushed
-	// before this RPC returns, so they are immediately visible in history.
-	if peer.ID == teled.BotFatherID {
-		h.handleBotFather(ctx, caller, peer, req.Message)
+	if !ok {
+		return nil, h.internal(ctx, "sent message", errors.New("no copy"))
 	}
 
-	return &tg.Updates{
-		Updates: []tg.UpdateClass{
-			&tg.UpdateMessageID{ID: int(sent.SenderLocalID), RandomID: req.RandomID},
-			&tg.UpdateNewMessage{Message: out, Pts: sent.SenderPts, PtsCount: 1},
-		},
-		Users: []tg.UserClass{h.tgUser(caller, true), h.tgUser(peer, false)},
-		Date:  int(sent.Date.Unix()),
-	}, nil
+	u, err := h.updatesFor(ctx, self, int(sent.Date.Unix()), []teled.Message{m},
+		&tg.UpdateMessageID{ID: int(sent.SenderLocalID), RandomID: randomID},
+		&tg.UpdateNewMessage{Message: messageOf(m), Pts: sent.SenderPts, PtsCount: 1},
+	)
+	if err != nil {
+		return nil, h.internal(ctx, "sent entities", err)
+	}
+
+	return u, nil
 }
 
 // replyToID returns the id of the message replied to, 0 when not a reply.
@@ -88,22 +102,14 @@ func replyToID(r tg.InputReplyToClass) int64 {
 	return 0
 }
 
-// view returns userID's copy of a stored message.
-func (h *Handler) view(ctx context.Context, userID, globalID int64) (*tg.Message, error) {
-	m, ok, err := h.db.MessageByGlobal(ctx, userID, globalID)
-	if err != nil {
-		return nil, err
-	}
-
-	if !ok {
-		return nil, errors.Errorf("message %d has no copy for user %d", globalID, userID)
-	}
-
-	return dmMessage(m), nil
-}
-
 // push best-effort delivers updates to a user's live sessions.
 func (h *Handler) push(ctx context.Context, userID int64, users []tg.UserClass, date int, updates ...tg.UpdateClass) {
+	h.pushUpdates(ctx, userID, &tg.Updates{Updates: updates, Users: users, Date: date})
+}
+
+// pushUpdates best-effort delivers an updates container to a user's live
+// sessions.
+func (h *Handler) pushUpdates(ctx context.Context, userID int64, wrap *tg.Updates) {
 	server := serverFrom(ctx)
 	sessions := h.sessions.get(userID)
 
@@ -111,7 +117,6 @@ func (h *Handler) push(ctx context.Context, userID int64, users []tg.UserClass, 
 		return
 	}
 
-	wrap := &tg.Updates{Updates: updates, Users: users, Date: date}
 	for _, s := range sessions {
 		if err := server.Send(ctx, s, proto.MessageFromServer, wrap); err != nil {
 			// The connection is gone (client disconnected); drop the stale session
@@ -122,42 +127,35 @@ func (h *Handler) push(ctx context.Context, userID int64, users []tg.UserClass, 
 	}
 }
 
-// deliver best-effort pushes the new message to the recipient's live sessions.
-// others are further users the message mentions (the author of a forward).
-func (h *Handler) deliver(ctx context.Context, from, peer teled.User, sent teled.SentMessage, others ...int64) {
-	if sent.SelfChat {
-		return
-	}
+// deliver best-effort pushes a new message to the recipients' live sessions,
+// each with their own copy.
+func (h *Handler) deliver(ctx context.Context, sent teled.SentMessage) {
+	for _, rc := range sent.Recipients {
+		m, ok, err := h.db.MessageByGlobal(ctx, rc.UserID, sent.GlobalID)
+		if err != nil || !ok {
+			log.For(h.lg).Error(ctx, "deliver", log.Error(err), log.Int64("user", rc.UserID))
 
-	incoming, err := h.view(ctx, peer.ID, sent.GlobalID)
-	if err != nil {
-		log.For(h.lg).Error(ctx, "deliver", log.Error(err))
-		return
-	}
+			continue
+		}
 
-	users := []tg.UserClass{h.tgUser(from, false), h.tgUser(peer, true)}
+		updates := []tg.UpdateClass{&tg.UpdateNewMessage{Message: messageOf(m), Pts: rc.Pts, PtsCount: 1}}
 
-	if len(others) > 0 {
-		more, err := h.db.UsersByIDs(ctx, others)
+		// The message took the chat out of the recipient's archive.
+		if rc.FolderPts != 0 {
+			updates = append(updates, folderUpdate(
+				[]teled.FolderPeer{{Peer: m.Peer, FolderID: teled.FolderMain}}, rc.FolderPts, 1,
+			))
+		}
+
+		u, err := h.updatesFor(ctx, rc.UserID, int(sent.Date.Unix()), []teled.Message{m}, updates...)
 		if err != nil {
-			log.For(h.lg).Error(ctx, "deliver users", log.Error(err))
+			log.For(h.lg).Error(ctx, "deliver entities", log.Error(err))
+
+			continue
 		}
 
-		for _, u := range more {
-			users = append(users, h.tgUser(u, u.ID == peer.ID))
-		}
+		h.pushUpdates(ctx, rc.UserID, u)
 	}
-
-	updates := []tg.UpdateClass{&tg.UpdateNewMessage{Message: incoming, Pts: sent.RecipientPts, PtsCount: 1}}
-
-	// The message took the chat out of the recipient's archive.
-	if sent.RecipientFolderPts != 0 {
-		updates = append(updates, folderUpdate(
-			[]teled.FolderPeer{{PeerUserID: from.ID, FolderID: teled.FolderMain}}, sent.RecipientFolderPts, 1,
-		))
-	}
-
-	h.push(ctx, peer.ID, users, int(sent.Date.Unix()), updates...)
 }
 
 // messagesGetHistory returns the conversation with a peer, newest first.
@@ -167,7 +165,7 @@ func (h *Handler) messagesGetHistory(ctx context.Context, req *tg.MessagesGetHis
 		return nil, err
 	}
 
-	peer, err := h.resolvePeerUser(ctx, caller, req.Peer)
+	peer, err := h.resolvePeer(ctx, caller, req.Peer)
 	if err != nil {
 		return nil, err
 	}
@@ -177,7 +175,7 @@ func (h *Handler) messagesGetHistory(ctx context.Context, req *tg.MessagesGetHis
 		limit = historyDefaultLimit
 	}
 
-	msgs, err := h.history(ctx, caller.ID, peer.ID, req.OffsetID, req.AddOffset, limit)
+	msgs, err := h.history(ctx, caller.ID, peer.key, req.OffsetID, req.AddOffset, limit)
 	if err != nil {
 		return nil, h.internal(ctx, "get history", err)
 	}
@@ -186,15 +184,27 @@ func (h *Handler) messagesGetHistory(ctx context.Context, req *tg.MessagesGetHis
 		return (req.MinID > 0 && m.LocalID <= int64(req.MinID)) || (req.MaxID > 0 && m.LocalID >= int64(req.MaxID))
 	})
 
+	return h.messagesOf(ctx, caller.ID, peer.key, msgs)
+}
+
+// messagesOf converts messages for self with the users and groups they
+// mention; peer is a conversation to include even with no messages.
+func (h *Handler) messagesOf(ctx context.Context, self, peer int64, msgs []teled.Message) (*tg.MessagesMessages, error) {
+	e := newEntities()
+	e.peer(peer)
+
 	out := make([]tg.MessageClass, 0, len(msgs))
 	for i := range msgs {
-		out = append(out, dmMessage(msgs[i]))
+		out = append(out, messageOf(msgs[i]))
+		e.message(msgs[i])
 	}
 
-	return &tg.MessagesMessages{
-		Messages: out,
-		Users:    []tg.UserClass{h.tgUser(caller, true), h.tgUser(peer, false)},
-	}, nil
+	users, chats, err := h.resolve(ctx, self, e)
+	if err != nil {
+		return nil, h.internal(ctx, "messages entities", err)
+	}
+
+	return &tg.MessagesMessages{Messages: out, Users: users, Chats: chats}, nil
 }
 
 // history returns a page of history, newest first, as messages.getHistory
@@ -261,15 +271,7 @@ func (h *Handler) messagesGetSavedHistory(ctx context.Context, req *tg.MessagesG
 		return nil, h.internal(ctx, "get saved history", err)
 	}
 
-	out := make([]tg.MessageClass, 0, len(msgs))
-	for i := range msgs {
-		out = append(out, dmMessage(msgs[i]))
-	}
-
-	return &tg.MessagesMessages{
-		Messages: out,
-		Users:    []tg.UserClass{h.tgUser(caller, true)},
-	}, nil
+	return h.messagesOf(ctx, caller.ID, caller.ID, msgs)
 }
 
 // messagesSearch searches the caller's conversation with a peer for messages
@@ -281,7 +283,7 @@ func (h *Handler) messagesSearch(ctx context.Context, req *tg.MessagesSearchRequ
 		return nil, err
 	}
 
-	peer, err := h.resolvePeerUser(ctx, caller, req.Peer)
+	peer, err := h.resolvePeer(ctx, caller, req.Peer)
 	if err != nil {
 		return nil, err
 	}
@@ -294,24 +296,16 @@ func (h *Handler) messagesSearch(ctx context.Context, req *tg.MessagesSearchRequ
 	var msgs []teled.Message
 
 	if _, ok := req.Filter.(*tg.InputMessagesFilterPinned); ok {
-		msgs, err = h.searchPinned(ctx, caller.ID, peer.ID, req.Q, limit)
+		msgs, err = h.searchPinned(ctx, caller.ID, peer.key, req.Q, limit)
 	} else {
-		msgs, err = h.db.SearchMessages(ctx, caller.ID, peer.ID, req.Q, limit)
+		msgs, err = h.db.SearchMessages(ctx, caller.ID, peer.key, req.Q, limit)
 	}
 
 	if err != nil {
 		return nil, h.internal(ctx, "search messages", err)
 	}
 
-	out := make([]tg.MessageClass, 0, len(msgs))
-	for i := range msgs {
-		out = append(out, dmMessage(msgs[i]))
-	}
-
-	return &tg.MessagesMessages{
-		Messages: out,
-		Users:    []tg.UserClass{h.tgUser(caller, true), h.tgUser(peer, false)},
-	}, nil
+	return h.messagesOf(ctx, caller.ID, peer.key, msgs)
 }
 
 // messagesSearchGlobal searches message text across the caller's dialogs,
@@ -338,18 +332,16 @@ func (h *Handler) messagesSearchGlobal(
 	var (
 		found []teled.Message
 		count int // all matches, ignoring offset_id
-		users = []tg.UserClass{h.tgUser(caller, true)}
 	)
 
 	for _, dl := range dialogs {
 		// Only the newest historyMaxLimit matches per dialog are reachable.
-		msgs, err := h.db.SearchMessages(ctx, caller.ID, dl.PeerUserID, req.Q, historyMaxLimit)
+		msgs, err := h.db.SearchMessages(ctx, caller.ID, dl.Peer, req.Q, historyMaxLimit)
 		if err != nil {
 			return nil, h.internal(ctx, "search messages", err)
 		}
 
 		count += len(msgs)
-		matched := false
 
 		for _, m := range msgs {
 			if req.OffsetID > 0 && m.LocalID >= int64(req.OffsetID) {
@@ -357,20 +349,6 @@ func (h *Handler) messagesSearchGlobal(
 			}
 
 			found = append(found, m)
-			matched = true
-		}
-
-		if !matched || dl.PeerUserID == caller.ID {
-			continue
-		}
-
-		peer, ok, err := h.db.UserByID(ctx, dl.PeerUserID)
-		if err != nil {
-			return nil, h.internal(ctx, "search peer", err)
-		}
-
-		if ok {
-			users = append(users, h.tgUser(*peer, false))
 		}
 	}
 
@@ -382,17 +360,17 @@ func (h *Handler) messagesSearchGlobal(
 		found = found[:limit]
 	}
 
-	out := make([]tg.MessageClass, 0, len(found))
-	for i := range found {
-		out = append(out, dmMessage(found[i]))
+	res, err := h.messagesOf(ctx, caller.ID, caller.ID, found)
+	if err != nil {
+		return nil, err
 	}
 
 	if more || req.OffsetID > 0 {
 		// A slice carries the total and lets the client page with offset_id.
-		return &tg.MessagesMessagesSlice{Count: count, Messages: out, Users: users}, nil
+		return &tg.MessagesMessagesSlice{Count: count, Messages: res.Messages, Users: res.Users, Chats: res.Chats}, nil
 	}
 
-	return &tg.MessagesMessages{Messages: out, Users: users}, nil
+	return res, nil
 }
 
 // contactsResolveUsername resolves a username to a user peer.

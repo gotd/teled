@@ -22,11 +22,12 @@ func (db *DB) SetReaction(ctx context.Context, self, localID int64, emoji string
 	var res teled.ReactionResult
 
 	if err := tx.QueryRow(ctx, `
-SELECT m.global_id, CASE WHEN m.from_user_id = $1 THEN m.peer_user_id ELSE m.from_user_id END
+SELECT m.global_id, CASE WHEN m.peer_chat_id IS NOT NULL THEN -m.peer_chat_id
+    WHEN m.from_user_id = $1 THEN m.peer_user_id ELSE m.from_user_id END
 FROM message_refs r JOIN messages m ON m.global_id = r.global_id
 WHERE r.user_id = $1 AND r.message_id = $2 AND NOT m.deleted`,
 		self, localID,
-	).Scan(&res.GlobalID, &res.PeerUserID); err != nil {
+	).Scan(&res.GlobalID, &res.Peer); err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
 			return teled.ReactionResult{}, teled.ErrMessageID
 		}
@@ -47,14 +48,8 @@ ON CONFLICT (global_id, user_id) DO UPDATE SET reaction = excluded.reaction, dat
 		return teled.ReactionResult{}, gerrors.Wrap(err, "set reaction")
 	}
 
-	if res.PeerUserID != self {
-		err := tx.QueryRow(ctx,
-			`SELECT message_id FROM message_refs WHERE user_id = $1 AND global_id = $2`,
-			res.PeerUserID, res.GlobalID,
-		).Scan(&res.PeerLocalID)
-		if err != nil && !errors.Is(err, pgx.ErrNoRows) {
-			return teled.ReactionResult{}, gerrors.Wrap(err, "peer ref")
-		}
+	if res.Others, err = copies(ctx, tx, self, res.GlobalID); err != nil {
+		return teled.ReactionResult{}, err
 	}
 
 	if err := tx.Commit(ctx); err != nil {

@@ -156,7 +156,7 @@ func TestDBMessagingFlow(t *testing.T) {
 	require.False(t, sent.SelfChat)
 	require.Equal(t, 1, sent.SenderPts)
 	require.Equal(t, int64(1), sent.SenderLocalID)
-	require.Equal(t, int64(1), sent.RecipientLocalID)
+	require.Equal(t, int64(1), sent.Recipients[0].LocalID)
 
 	// Alice's outgoing view.
 	hist, err := d.GetHistory(ctx, alice.ID, bob.ID, 0, 100)
@@ -176,7 +176,7 @@ func TestDBMessagingFlow(t *testing.T) {
 	dialogs, err := d.GetDialogs(ctx, bob.ID, teled.AllFolders, 100)
 	require.NoError(t, err)
 	require.Len(t, dialogs, 1)
-	require.Equal(t, alice.ID, dialogs[0].PeerUserID)
+	require.Equal(t, alice.ID, dialogs[0].Peer)
 	require.Equal(t, 1, dialogs[0].UnreadCount)
 
 	// Bob reads history.
@@ -190,8 +190,8 @@ func TestDBMessagingFlow(t *testing.T) {
 	// Alice edits her message.
 	editRes, err := d.EditMessage(ctx, alice.ID, sent.SenderLocalID, edit("hello"))
 	require.NoError(t, err)
-	require.Equal(t, bob.ID, editRes.PeerUserID)
-	require.NotZero(t, editRes.PeerLocalID)
+	require.Equal(t, bob.ID, editRes.Peer)
+	require.NotZero(t, editRes.Recipients[0].LocalID)
 
 	hist, _ = d.GetHistory(ctx, bob.ID, alice.ID, 0, 100)
 	require.Equal(t, "hello", hist[0].Text)
@@ -219,7 +219,7 @@ func TestDBSelfChat(t *testing.T) {
 	sent, err := d.SendMessage(ctx, teled.Outgoing{FromID: u.ID, PeerID: u.ID, Text: "note", RandomID: 1})
 	require.NoError(t, err)
 	require.True(t, sent.SelfChat)
-	require.Zero(t, sent.RecipientLocalID)
+	require.Empty(t, sent.Recipients)
 
 	hist, err := d.GetHistory(ctx, u.ID, u.ID, 0, 100)
 	require.NoError(t, err)
@@ -257,7 +257,7 @@ func TestDBDifference(t *testing.T) {
 	}
 
 	require.Equal(t, []string{teled.UpdateNew, teled.UpdateReadInbox, teled.UpdateEdit, teled.UpdateDelete}, types)
-	require.Equal(t, []int64{sent.RecipientLocalID}, teled.DecodeDeleted(entries[3].Extra))
+	require.Equal(t, []int64{sent.Recipients[0].LocalID}, teled.DecodeDeleted(entries[3].Extra))
 
 	peer, maxID := teled.DecodeRead(entries[1].Extra)
 	require.Equal(t, alice.ID, peer)
@@ -376,7 +376,7 @@ func TestDBReadOutbox(t *testing.T) {
 	require.Zero(t, dlgs[0].ReadOutboxMaxID)
 
 	// Bob reads Alice's message.
-	_, err = d.ReadHistory(ctx, bob.ID, alice.ID, sent.RecipientLocalID)
+	_, err = d.ReadHistory(ctx, bob.ID, alice.ID, sent.Recipients[0].LocalID)
 	require.NoError(t, err)
 
 	// Now Alice's dialog reports the peer read up to her message.
@@ -422,7 +422,7 @@ func TestDBDrafts(t *testing.T) {
 	require.NoError(t, err)
 	require.Len(t, drafts, 1)
 	require.Equal(t, "hello draft", drafts[0].Text)
-	require.Equal(t, b.ID, drafts[0].PeerUserID)
+	require.Equal(t, b.ID, drafts[0].Peer)
 
 	// Blank clears it.
 	_, err = d.SaveDraft(ctx, a.ID, b.ID, "  ")

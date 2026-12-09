@@ -2,6 +2,7 @@ package rpc
 
 import (
 	"context"
+	"errors"
 
 	"github.com/gotd/td/tg"
 	"github.com/gotd/td/tgerr"
@@ -18,12 +19,12 @@ func (h *Handler) messagesForwardMessages(ctx context.Context, req *tg.MessagesF
 		return nil, err
 	}
 
-	from, err := h.resolvePeerUser(ctx, caller, req.FromPeer)
+	from, err := h.resolvePeer(ctx, caller, req.FromPeer)
 	if err != nil {
 		return nil, err
 	}
 
-	to, err := h.resolvePeerUser(ctx, caller, req.ToPeer)
+	to, err := h.resolvePeer(ctx, caller, req.ToPeer)
 	if err != nil {
 		return nil, err
 	}
@@ -41,20 +42,23 @@ func (h *Handler) messagesForwardMessages(ctx context.Context, req *tg.MessagesF
 			return nil, h.internal(ctx, "forwarded message", err)
 		}
 
-		if !ok || m.PeerUserID != from.ID {
+		if !ok || m.Peer != from.key || m.Action != nil {
 			return nil, tgerr.New(400, "MESSAGE_ID_INVALID")
 		}
 
 		msgs[i] = m
 	}
 
-	res := &tg.Updates{}
-	authors := map[int64]struct{}{}
+	var (
+		updates []tg.UpdateClass
+		sentMsg []teled.Message
+		date    int
+	)
 
 	for i, m := range msgs {
 		out := teled.Outgoing{
 			FromID:   caller.ID,
-			PeerID:   to.ID,
+			PeerID:   to.key,
 			Text:     m.Text,
 			Entities: m.Entities,
 			RandomID: req.RandomID[i],
@@ -69,49 +73,35 @@ func (h *Handler) messagesForwardMessages(ctx context.Context, req *tg.MessagesF
 			if m.FwdFromUserID != 0 {
 				out.FwdFromUserID, out.FwdDate = m.FwdFromUserID, m.FwdDate
 			}
-
-			authors[out.FwdFromUserID] = struct{}{}
 		}
 
 		sent, err := h.db.SendMessage(ctx, out)
 		if err != nil {
+			if errors.Is(err, teled.ErrChatID) {
+				return nil, tgerr.New(403, "CHAT_WRITE_FORBIDDEN")
+			}
+
 			return nil, h.internal(ctx, "forward message", err)
 		}
 
-		view, err := h.view(ctx, caller.ID, sent.GlobalID)
-		if err != nil {
-			return nil, h.internal(ctx, "forwarded message", err)
+		view, ok, err := h.db.MessageByGlobal(ctx, caller.ID, sent.GlobalID)
+		if err != nil || !ok {
+			return nil, h.internal(ctx, "forwarded message", errors.Join(err, errors.New("no copy")))
 		}
 
-		var others []int64
-		if !req.DropAuthor {
-			others = []int64{out.FwdFromUserID}
-		}
+		h.deliver(ctx, sent)
 
-		h.deliver(ctx, caller, to, sent, others...)
-
-		res.Updates = append(res.Updates,
+		updates = append(updates,
 			&tg.UpdateMessageID{ID: int(sent.SenderLocalID), RandomID: req.RandomID[i]},
-			&tg.UpdateNewMessage{Message: view, Pts: sent.SenderPts, PtsCount: 1},
+			&tg.UpdateNewMessage{Message: messageOf(view), Pts: sent.SenderPts, PtsCount: 1},
 		)
-		res.Date = int(sent.Date.Unix())
+		sentMsg = append(sentMsg, view)
+		date = int(sent.Date.Unix())
 	}
 
-	authors[caller.ID] = struct{}{}
-	authors[to.ID] = struct{}{}
-
-	ids := make([]int64, 0, len(authors))
-	for id := range authors {
-		ids = append(ids, id)
-	}
-
-	users, err := h.db.UsersByIDs(ctx, ids)
+	res, err := h.updatesFor(ctx, caller.ID, date, sentMsg, updates...)
 	if err != nil {
-		return nil, h.internal(ctx, "forward users", err)
-	}
-
-	for _, u := range users {
-		res.Users = append(res.Users, h.tgUser(u, u.ID == caller.ID))
+		return nil, h.internal(ctx, "forward entities", err)
 	}
 
 	return res, nil

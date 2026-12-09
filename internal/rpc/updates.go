@@ -45,27 +45,25 @@ func (h *Handler) updatesGetDifference(ctx context.Context, req *tg.UpdatesGetDi
 	var (
 		newMessages  []tg.MessageClass
 		otherUpdates []tg.UpdateClass
-		userIDs      = map[int64]struct{}{caller.ID: {}}
+		e            = newEntities()
 	)
 
-	for _, e := range entries {
-		switch e.Type {
+	for _, en := range entries {
+		switch en.Type {
 		case teled.UpdateNew:
-			if msg, ok := h.messageByGlobal(ctx, caller.ID, e); ok {
-				newMessages = append(newMessages, dmMessage(msg))
-				userIDs[msg.FromUserID] = struct{}{}
-				userIDs[msg.PeerUserID] = struct{}{}
+			if msg, ok := h.messageByGlobal(ctx, caller.ID, en); ok {
+				newMessages = append(newMessages, messageOf(msg))
+				e.message(msg)
 			}
 		case teled.UpdateEdit:
-			if msg, ok := h.messageByGlobal(ctx, caller.ID, e); ok {
+			if msg, ok := h.messageByGlobal(ctx, caller.ID, en); ok {
 				otherUpdates = append(otherUpdates, &tg.UpdateEditMessage{
-					Message: dmMessage(msg), Pts: e.Pts, PtsCount: e.PtsCount,
+					Message: messageOf(msg), Pts: en.Pts, PtsCount: en.PtsCount,
 				})
-				userIDs[msg.FromUserID] = struct{}{}
-				userIDs[msg.PeerUserID] = struct{}{}
+				e.message(msg)
 			}
 		case teled.UpdateDelete:
-			ids := teled.DecodeDeleted(e.Extra)
+			ids := teled.DecodeDeleted(en.Extra)
 			msgIDs := make([]int, len(ids))
 
 			for i, id := range ids {
@@ -73,48 +71,49 @@ func (h *Handler) updatesGetDifference(ctx context.Context, req *tg.UpdatesGetDi
 			}
 
 			otherUpdates = append(otherUpdates, &tg.UpdateDeleteMessages{
-				Messages: msgIDs, Pts: e.Pts, PtsCount: e.PtsCount,
+				Messages: msgIDs, Pts: en.Pts, PtsCount: en.PtsCount,
 			})
 		case teled.UpdateReadInbox:
-			peer, maxID := teled.DecodeRead(e.Extra)
-			userIDs[peer] = struct{}{}
+			peer, maxID := teled.DecodeRead(en.Extra)
+			e.peer(peer)
 
 			inbox := &tg.UpdateReadHistoryInbox{
-				Peer: &tg.PeerUser{UserID: peer}, MaxID: int(maxID), Pts: e.Pts, PtsCount: e.PtsCount,
+				Peer: tgPeer(peer), MaxID: int(maxID), Pts: en.Pts, PtsCount: en.PtsCount,
 			}
 			inbox.SetFlags()
 			otherUpdates = append(otherUpdates, inbox)
 		case teled.UpdatePin:
-			peer, ids, pinned := teled.DecodePinned(e.Extra)
-			userIDs[peer] = struct{}{}
+			peer, ids, pinned := teled.DecodePinned(en.Extra)
+			e.peer(peer)
 
-			otherUpdates = append(otherUpdates, pinnedUpdate(peer, ids, pinned, e.Pts, e.PtsCount))
+			otherUpdates = append(otherUpdates, pinnedUpdate(peer, ids, pinned, en.Pts, en.PtsCount))
 		case teled.UpdateFolder:
-			peers := teled.DecodeFolders(e.Extra)
+			peers := teled.DecodeFolders(en.Extra)
 			for _, p := range peers {
-				userIDs[p.PeerUserID] = struct{}{}
+				e.peer(p.Peer)
 			}
 
-			otherUpdates = append(otherUpdates, folderUpdate(peers, e.Pts, e.PtsCount))
+			otherUpdates = append(otherUpdates, folderUpdate(peers, en.Pts, en.PtsCount))
 		case teled.UpdateReadOutbox:
-			peer, maxID := teled.DecodeRead(e.Extra)
-			userIDs[peer] = struct{}{}
+			peer, maxID := teled.DecodeRead(en.Extra)
+			e.peer(peer)
 
 			otherUpdates = append(otherUpdates, &tg.UpdateReadHistoryOutbox{
-				Peer: &tg.PeerUser{UserID: peer}, MaxID: int(maxID), Pts: e.Pts, PtsCount: e.PtsCount,
+				Peer: tgPeer(peer), MaxID: int(maxID), Pts: en.Pts, PtsCount: en.PtsCount,
 			})
 		}
 	}
 
-	users, err := h.usersByIDs(ctx, caller.ID, userIDs)
+	users, chats, err := h.resolve(ctx, caller.ID, e)
 	if err != nil {
-		return nil, h.internal(ctx, "difference users", err)
+		return nil, h.internal(ctx, "difference entities", err)
 	}
 
 	return &tg.UpdatesDifference{
 		NewMessages:  newMessages,
 		OtherUpdates: otherUpdates,
 		Users:        users,
+		Chats:        chats,
 		State:        *tgState(teled.State{Pts: currentPts, Date: time.Now()}),
 	}, nil
 }
@@ -130,26 +129,6 @@ func (h *Handler) messageByGlobal(ctx context.Context, self int64, e teled.Updat
 	}
 
 	return msg, true
-}
-
-// usersByIDs loads users and marks the caller as self.
-func (h *Handler) usersByIDs(ctx context.Context, self int64, ids map[int64]struct{}) ([]tg.UserClass, error) {
-	list := make([]int64, 0, len(ids))
-	for id := range ids {
-		list = append(list, id)
-	}
-
-	users, err := h.db.UsersByIDs(ctx, list)
-	if err != nil {
-		return nil, err
-	}
-
-	out := make([]tg.UserClass, 0, len(users))
-	for i := range users {
-		out = append(out, h.tgUser(users[i], users[i].ID == self))
-	}
-
-	return out, nil
 }
 
 func tgState(st teled.State) *tg.UpdatesState {

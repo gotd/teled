@@ -67,7 +67,7 @@ func (h *Handler) messagesSendMedia(ctx context.Context, req *tg.MessagesSendMed
 		return nil, err
 	}
 
-	peer, err := h.resolvePeerUser(ctx, caller, req.Peer)
+	peer, err := h.resolvePeer(ctx, caller, req.Peer)
 	if err != nil {
 		return nil, err
 	}
@@ -109,7 +109,7 @@ func (h *Handler) messagesSendMedia(ctx context.Context, req *tg.MessagesSendMed
 
 	sent, err := h.db.SendMessage(ctx, teled.Outgoing{
 		FromID:         caller.ID,
-		PeerID:         peer.ID,
+		PeerID:         peer.key,
 		Text:           req.Message,
 		Entities:       entities,
 		RandomID:       req.RandomID,
@@ -121,21 +121,9 @@ func (h *Handler) messagesSendMedia(ctx context.Context, req *tg.MessagesSendMed
 		return nil, h.internal(ctx, "send media message", err)
 	}
 
-	out, err := h.view(ctx, caller.ID, sent.GlobalID)
-	if err != nil {
-		return nil, h.internal(ctx, "sent media message", err)
-	}
+	h.deliver(ctx, sent)
 
-	h.deliver(ctx, caller, peer, sent)
-
-	return &tg.Updates{
-		Updates: []tg.UpdateClass{
-			&tg.UpdateMessageID{ID: int(sent.SenderLocalID), RandomID: req.RandomID},
-			&tg.UpdateNewMessage{Message: out, Pts: sent.SenderPts, PtsCount: 1},
-		},
-		Users: []tg.UserClass{h.tgUser(caller, true), h.tgUser(peer, false)},
-		Date:  int(sent.Date.Unix()),
-	}, nil
+	return h.sentUpdates(ctx, caller.ID, sent, req.RandomID)
 }
 
 // uploadGetFile serves a ranged read of stored media.

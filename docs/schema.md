@@ -9,8 +9,9 @@ will live in `internal/db/SCHEMA.md` (kept in sync with migrations, per the
 lilith convention). River manages its own tables via its own migrations.
 
 Conventions: `BIGINT` ids, `TIMESTAMPTZ` dates, squirrel dollar placeholders,
-upserts via `ON CONFLICT`. Telegram peer ids are positive `BIGINT` for users in
-v1 (negative-space encodings for chats/channels are reserved for later).
+upserts via `ON CONFLICT`. A conversation is named by a peer key: the user id
+for a private chat, the negated chat id for a basic group (as in the Bot API).
+Dialog folders, drafts and the update log use peer keys.
 
 ## auth_keys
 
@@ -121,6 +122,34 @@ Per-account address book.
 | first_name      | TEXT    | NOT NULL DEFAULT ''                      |
 | last_name       | TEXT    | NOT NULL DEFAULT ''                      |
 
+## chats
+
+Basic groups (`messages.createChat`). Members, the creator included, are in
+`chat_members`. The creator, or whoever invited a member, may remove that
+member; anyone may leave. Every change of the member list bumps `version`.
+
+| Column     | Type        | Constraints              |
+|------------|-------------|--------------------------|
+| id         | BIGSERIAL   | PRIMARY KEY              |
+| title      | TEXT        | NOT NULL                 |
+| creator_id | BIGINT      | NOT NULL, FK → users(id) |
+| date       | TIMESTAMPTZ | NOT NULL DEFAULT now()   |
+| version    | INT         | NOT NULL DEFAULT 1       |
+
+## chat_members
+
+| Column     | Type        | Constraints                                    |
+|------------|-------------|------------------------------------------------|
+| chat_id    | BIGINT      | NOT NULL, PK, FK → chats(id) ON DELETE CASCADE |
+| user_id    | BIGINT      | NOT NULL, PK, FK → users(id) ON DELETE CASCADE |
+| inviter_id | BIGINT      | NOT NULL, FK → users(id)                       |
+| date       | TIMESTAMPTZ | NOT NULL DEFAULT now()                         |
+
+A message to a group gets a `message_refs` row for each current member, so a
+member sees the history from the moment they joined, and a member who left
+keeps what they got until then. Joining, leaving and renaming are service
+messages (`action`).
+
 ## dialogs
 
 Not a table: an account's dialog list (top message, read state, unread count)
@@ -137,19 +166,21 @@ bringing the chat back to the main list, and logs that move.
 | Column       | Type   | Constraints                                    |
 |--------------|--------|------------------------------------------------|
 | user_id      | BIGINT | NOT NULL, PK, FK → users(id) ON DELETE CASCADE |
-| peer_user_id | BIGINT | NOT NULL, PK, FK → users(id) ON DELETE CASCADE |
+| peer         | BIGINT | NOT NULL, PK (peer key)                        |
 | folder_id    | INT    | NOT NULL (1: archive)                          |
 
 ## messages
 
 Canonical message content (one row per logical message, shared by both
-participants of a DM).
+participants of a DM or the members of a group). Exactly one of `peer_user_id`
+and `peer_chat_id` is set.
 
 | Column             | Type        | Constraints                                  |
 |--------------------|-------------|----------------------------------------------|
 | global_id          | BIGSERIAL   | PRIMARY KEY                                  |
 | from_user_id       | BIGINT      | NOT NULL, FK → users(id)                     |
-| peer_user_id       | BIGINT      | NOT NULL, FK → users(id)                     |
+| peer_user_id       | BIGINT      | FK → users(id); NULL in a group              |
+| peer_chat_id       | BIGINT      | FK → chats(id); NULL in a private chat       |
 | text               | TEXT        | NOT NULL DEFAULT ''                          |
 | date               | TIMESTAMPTZ | NOT NULL DEFAULT now()                       |
 | edit_date          | TIMESTAMPTZ |                                              |
@@ -161,6 +192,7 @@ participants of a DM).
 | fwd_from_user_id   | BIGINT      | FK → users(id) ON DELETE SET NULL            |
 | fwd_date           | TIMESTAMPTZ | original date of a forwarded message         |
 | reply_markup       | BYTEA       | TL-encoded bot keyboard; NULL: none          |
+| action             | BYTEA       | TL-encoded service action; NULL: a message   |
 
 Only bots attach `reply_markup`; Telegram ignores it from users. An edit
 replaces the keyboard, and an edit without one drops it. Callback buttons
@@ -275,6 +307,7 @@ horizon are pruned by a River periodic job; clients past the horizon get
 
 - River creates and owns its tables (`river_job`, `river_leader`, ...) via its
   own migration set, run alongside ours at startup.
-- Negative peer-id encoding, channels' separate `pts`, secret-chat `qts`, and
-  group membership tables are intentionally absent in v1 and added when groups /
-  channels land.
+- Channels' separate `pts` and secret-chat `qts` are intentionally absent and
+  added when channels land.
+- A delete removes the canonical message, so in a group it is gone for every
+  member, whoever deleted it.

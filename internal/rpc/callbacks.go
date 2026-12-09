@@ -177,7 +177,7 @@ func (h *Handler) messagesGetBotCallbackAnswer(
 		return nil, h.internal(ctx, "callback message", err)
 	}
 
-	if !ok || m.PeerUserID != bot.ID || m.Out {
+	if !ok || m.Peer != bot.ID || m.Out {
 		return nil, tgerr.New(400, "MESSAGE_ID_INVALID")
 	}
 

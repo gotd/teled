@@ -5,6 +5,8 @@ import (
 	"errors"
 	"time"
 
+	"github.com/gotd/log"
+
 	"github.com/gotd/td/tg"
 	"github.com/gotd/td/tgerr"
 
@@ -43,52 +45,29 @@ func (h *Handler) messagesGetDialogs(ctx context.Context, req *tg.MessagesGetDia
 
 	draftByPeer := make(map[int64]teled.Draft, len(drafts))
 	for _, d := range drafts {
-		draftByPeer[d.PeerUserID] = d
+		draftByPeer[d.Peer] = d
 	}
 
-	users := []tg.UserClass{h.tgUser(caller, true)}
+	e := newEntities()
 	outDialogs := make([]tg.DialogClass, 0, len(dialogs))
 	messages := make([]tg.MessageClass, 0, len(dialogs))
 	seen := make(map[int64]bool, len(dialogs))
 
 	for _, dl := range dialogs {
-		peer, ok, err := h.db.UserByID(ctx, dl.PeerUserID)
-		if err != nil {
-			return nil, h.internal(ctx, "dialog peer", err)
-		}
+		seen[dl.Peer] = true
+		e.peer(dl.Peer)
 
-		if !ok {
-			continue
-		}
-
-		seen[dl.PeerUserID] = true
-
-		users = append(users, h.tgUser(*peer, false))
-
-		top, err := h.db.GetHistory(ctx, caller.ID, dl.PeerUserID, 0, 1)
+		top, err := h.db.GetHistory(ctx, caller.ID, dl.Peer, 0, 1)
 		if err != nil {
 			return nil, h.internal(ctx, "dialog top", err)
 		}
 
 		if len(top) > 0 {
-			messages = append(messages, dmMessage(top[0]))
+			messages = append(messages, messageOf(top[0]))
+			e.message(top[0])
 		}
 
-		d := &tg.Dialog{
-			Peer:            &tg.PeerUser{UserID: dl.PeerUserID},
-			TopMessage:      int(dl.TopMessageID),
-			ReadInboxMaxID:  int(dl.ReadInboxMaxID),
-			ReadOutboxMaxID: int(dl.ReadOutboxMaxID),
-			UnreadCount:     dl.UnreadCount,
-			FolderID:        dl.FolderID,
-		}
-
-		if dr, ok := draftByPeer[dl.PeerUserID]; ok {
-			d.Draft = draftMessage(dr)
-		}
-
-		d.SetFlags()
-		outDialogs = append(outDialogs, d)
+		outDialogs = append(outDialogs, dialogOf(dl, draftByPeer))
 	}
 
 	// A draft alone forms a dialog (no messages exchanged yet). Prepend those
@@ -96,29 +75,42 @@ func (h *Handler) messagesGetDialogs(ctx context.Context, req *tg.MessagesGetDia
 	draftOnly := make([]tg.DialogClass, 0)
 
 	for _, dr := range drafts {
-		if seen[dr.PeerUserID] || folders[dr.PeerUserID] != req.FolderID {
+		if seen[dr.Peer] || folders[dr.Peer] != req.FolderID {
 			continue
 		}
 
-		peer, ok, err := h.db.UserByID(ctx, dr.PeerUserID)
-		if err != nil {
-			return nil, h.internal(ctx, "draft peer", err)
-		}
-
-		if !ok {
-			continue
-		}
-
-		users = append(users, h.tgUser(*peer, false))
-
-		d := &tg.Dialog{Peer: &tg.PeerUser{UserID: dr.PeerUserID}, Draft: draftMessage(dr), FolderID: req.FolderID}
-		d.SetFlags()
-		draftOnly = append(draftOnly, d)
+		e.peer(dr.Peer)
+		draftOnly = append(draftOnly, dialogOf(teled.Dialog{Peer: dr.Peer, FolderID: req.FolderID}, draftByPeer))
 	}
 
 	outDialogs = append(draftOnly, outDialogs...)
 
-	return &tg.MessagesDialogs{Dialogs: outDialogs, Messages: messages, Users: users}, nil
+	users, chats, err := h.resolve(ctx, caller.ID, e)
+	if err != nil {
+		return nil, h.internal(ctx, "dialog entities", err)
+	}
+
+	return &tg.MessagesDialogs{Dialogs: outDialogs, Messages: messages, Users: users, Chats: chats}, nil
+}
+
+// dialogOf converts a dialog with its draft.
+func dialogOf(dl teled.Dialog, drafts map[int64]teled.Draft) *tg.Dialog {
+	d := &tg.Dialog{
+		Peer:            tgPeer(dl.Peer),
+		TopMessage:      int(dl.TopMessageID),
+		ReadInboxMaxID:  int(dl.ReadInboxMaxID),
+		ReadOutboxMaxID: int(dl.ReadOutboxMaxID),
+		UnreadCount:     dl.UnreadCount,
+		FolderID:        dl.FolderID,
+	}
+
+	if dr, ok := drafts[dl.Peer]; ok {
+		d.Draft = draftMessage(dr)
+	}
+
+	d.SetFlags()
+
+	return d
 }
 
 // messagesGetPeerDialogs returns dialog entries (read state, top message,
@@ -143,7 +135,7 @@ func (h *Handler) messagesGetPeerDialogs(ctx context.Context, peers []tg.InputDi
 
 	byPeer := make(map[int64]teled.Dialog, len(dialogs))
 	for _, d := range dialogs {
-		byPeer[d.PeerUserID] = d
+		byPeer[d.Peer] = d
 	}
 
 	drafts, err := h.db.Drafts(ctx, caller.ID)
@@ -153,7 +145,7 @@ func (h *Handler) messagesGetPeerDialogs(ctx context.Context, peers []tg.InputDi
 
 	draftByPeer := make(map[int64]teled.Draft, len(drafts))
 	for _, d := range drafts {
-		draftByPeer[d.PeerUserID] = d
+		draftByPeer[d.Peer] = d
 	}
 
 	st, err := h.db.GetState(ctx, caller.ID)
@@ -162,8 +154,7 @@ func (h *Handler) messagesGetPeerDialogs(ctx context.Context, peers []tg.InputDi
 	}
 
 	out := &tg.MessagesPeerDialogs{State: *tgState(st)}
-	users := []tg.UserClass{h.tgUser(caller, true)}
-	seen := map[int64]bool{caller.ID: true}
+	e := newEntities()
 
 	for _, p := range peers {
 		dp, ok := p.(*tg.InputDialogPeer)
@@ -171,90 +162,99 @@ func (h *Handler) messagesGetPeerDialogs(ctx context.Context, peers []tg.InputDi
 			continue
 		}
 
-		peer, err := h.resolvePeerUser(ctx, caller, dp.Peer)
+		peer, err := h.resolvePeer(ctx, caller, dp.Peer)
 		if err != nil {
 			continue
 		}
 
-		dl := byPeer[peer.ID] // zero-valued when the conversation has no messages
-
-		d := &tg.Dialog{
-			Peer:            &tg.PeerUser{UserID: peer.ID},
-			TopMessage:      int(dl.TopMessageID),
-			ReadInboxMaxID:  int(dl.ReadInboxMaxID),
-			ReadOutboxMaxID: int(dl.ReadOutboxMaxID),
-			UnreadCount:     dl.UnreadCount,
-			FolderID:        folders[peer.ID],
+		dl, ok := byPeer[peer.key]
+		if !ok { // the conversation has no messages
+			dl = teled.Dialog{Peer: peer.key}
 		}
 
-		if dr, ok := draftByPeer[peer.ID]; ok {
-			d.Draft = draftMessage(dr)
-		}
+		dl.FolderID = folders[peer.key]
+		out.Dialogs = append(out.Dialogs, dialogOf(dl, draftByPeer))
 
-		d.SetFlags()
-		out.Dialogs = append(out.Dialogs, d)
+		e.peer(peer.key)
 
-		top, err := h.db.GetHistory(ctx, caller.ID, peer.ID, 0, 1)
+		top, err := h.db.GetHistory(ctx, caller.ID, peer.key, 0, 1)
 		if err != nil {
 			return nil, h.internal(ctx, "dialog top", err)
 		}
 
 		if len(top) > 0 {
-			out.Messages = append(out.Messages, dmMessage(top[0]))
-		}
-
-		if !seen[peer.ID] {
-			users = append(users, h.tgUser(peer, false))
-			seen[peer.ID] = true
+			out.Messages = append(out.Messages, messageOf(top[0]))
+			e.message(top[0])
 		}
 	}
 
-	out.Users = users
+	out.Users, out.Chats, err = h.resolve(ctx, caller.ID, e)
+	if err != nil {
+		return nil, h.internal(ctx, "dialog entities", err)
+	}
 
 	return out, nil
 }
 
-// messagesReadHistory marks incoming messages from a peer as read.
+// messagesReadHistory marks incoming messages of a conversation as read.
 func (h *Handler) messagesReadHistory(ctx context.Context, req *tg.MessagesReadHistoryRequest) (*tg.MessagesAffectedMessages, error) {
 	caller, err := h.requireCaller(ctx)
 	if err != nil {
 		return nil, err
 	}
 
-	peer, err := h.resolvePeerUser(ctx, caller, req.Peer)
+	peer, err := h.resolvePeer(ctx, caller, req.Peer)
 	if err != nil {
 		return nil, err
 	}
 
-	res, err := h.db.ReadHistory(ctx, caller.ID, peer.ID, int64(req.MaxID))
+	res, err := h.db.ReadHistory(ctx, caller.ID, peer.key, int64(req.MaxID))
 	if err != nil {
 		return nil, h.internal(ctx, "read history", err)
 	}
 
 	now := int(time.Now().Unix())
+	e := newEntities()
+	e.peer(peer.key)
 
 	// Sync the read to the caller's other sessions so the unread badge clears
 	// everywhere.
 	inbox := &tg.UpdateReadHistoryInbox{
-		Peer: &tg.PeerUser{UserID: peer.ID}, MaxID: req.MaxID,
+		Peer: tgPeer(peer.key), MaxID: req.MaxID,
 		StillUnreadCount: res.UnreadCount, Pts: res.InboxPts, PtsCount: 1,
 	}
 	inbox.SetFlags()
-	h.push(ctx, caller.ID, []tg.UserClass{h.tgUser(caller, true), h.tgUser(peer, false)}, now, inbox)
+	h.pushWith(ctx, caller.ID, now, e, inbox)
 
-	// Read-receipt: tell the peer their messages were read (their "sent" ticks
-	// turn to "read").
-	if res.OutboxMaxID > 0 {
-		h.push(ctx, peer.ID,
-			[]tg.UserClass{h.tgUser(caller, false), h.tgUser(peer, true)}, now,
-			&tg.UpdateReadHistoryOutbox{
-				Peer: &tg.PeerUser{UserID: caller.ID}, MaxID: int(res.OutboxMaxID),
-				Pts: res.OutboxPts, PtsCount: 1,
-			},
-		)
+	// Read-receipts: tell the senders their messages were read (their "sent"
+	// ticks turn to "read"). A sender sees the private chat with the caller,
+	// or the group.
+	key := caller.ID
+	if peer.isChat {
+		key = peer.key
+	}
+
+	for _, rc := range res.Receipts {
+		e := newEntities()
+		e.peer(key)
+		h.pushWith(ctx, rc.UserID, now, e, &tg.UpdateReadHistoryOutbox{
+			Peer: tgPeer(key), MaxID: int(rc.MaxID), Pts: rc.Pts, PtsCount: 1,
+		})
 	}
 
 	return &tg.MessagesAffectedMessages{Pts: res.InboxPts, PtsCount: 1}, nil
+}
+
+// pushWith best-effort pushes updates to userID with the entities of e.
+func (h *Handler) pushWith(ctx context.Context, userID int64, date int, e *entities, updates ...tg.UpdateClass) {
+	users, chats, err := h.resolve(ctx, userID, e)
+	if err != nil {
+		log.For(h.lg).Error(ctx, "push entities", log.Error(err))
+
+		return
+	}
+
+	h.pushUpdates(ctx, userID, &tg.Updates{Updates: updates, Users: users, Chats: chats, Date: date})
 }
 
 // messagesEditMessage edits a message the caller sent.
@@ -264,8 +264,7 @@ func (h *Handler) messagesEditMessage(ctx context.Context, req *tg.MessagesEditM
 		return nil, err
 	}
 
-	peer, err := h.resolvePeerUser(ctx, caller, req.Peer)
-	if err != nil {
+	if _, err := h.resolvePeer(ctx, caller, req.Peer); err != nil {
 		return nil, err
 	}
 
@@ -293,29 +292,37 @@ func (h *Handler) messagesEditMessage(ctx context.Context, req *tg.MessagesEditM
 		return nil, h.internal(ctx, "edit message", err)
 	}
 
-	edited, err := h.view(ctx, caller.ID, res.GlobalID)
-	if err != nil {
-		return nil, h.internal(ctx, "edited message", err)
-	}
+	date := int(res.EditDate.Unix())
 
-	if res.PeerLocalID != 0 {
-		peerView, err := h.view(ctx, peer.ID, res.GlobalID)
-		if err != nil {
-			return nil, h.internal(ctx, "edited message", err)
+	for _, rc := range res.Recipients {
+		m, ok, err := h.db.MessageByGlobal(ctx, rc.UserID, res.GlobalID)
+		if err != nil || !ok {
+			continue
 		}
 
-		h.push(ctx, peer.ID,
-			[]tg.UserClass{h.tgUser(caller, false), h.tgUser(peer, true)},
-			int(res.EditDate.Unix()),
-			&tg.UpdateEditMessage{Message: peerView, Pts: res.PeerPts, PtsCount: 1},
-		)
+		u, err := h.updatesFor(ctx, rc.UserID, date, []teled.Message{m},
+			&tg.UpdateEditMessage{Message: messageOf(m), Pts: rc.Pts, PtsCount: 1})
+		if err != nil {
+			log.For(h.lg).Error(ctx, "edit entities", log.Error(err))
+
+			continue
+		}
+
+		h.pushUpdates(ctx, rc.UserID, u)
 	}
 
-	return &tg.Updates{
-		Updates: []tg.UpdateClass{&tg.UpdateEditMessage{Message: edited, Pts: res.SelfPts, PtsCount: 1}},
-		Users:   []tg.UserClass{h.tgUser(caller, true), h.tgUser(peer, false)},
-		Date:    int(res.EditDate.Unix()),
-	}, nil
+	m, ok, err := h.db.MessageByGlobal(ctx, caller.ID, res.GlobalID)
+	if err != nil || !ok {
+		return nil, h.internal(ctx, "edited message", errors.Join(err, errors.New("no copy")))
+	}
+
+	u, err := h.updatesFor(ctx, caller.ID, date, []teled.Message{m},
+		&tg.UpdateEditMessage{Message: messageOf(m), Pts: res.SelfPts, PtsCount: 1})
+	if err != nil {
+		return nil, h.internal(ctx, "edit entities", err)
+	}
+
+	return u, nil
 }
 
 // messagesDeleteMessages deletes messages by the caller's local ids.

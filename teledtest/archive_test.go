@@ -13,8 +13,8 @@ import (
 	"github.com/gotd/teled/teledtest"
 )
 
-// folders returns the dialogs messages.getDialogs lists as user id -> folder
-// id, for a folder or, when folder is negative, without folder_id.
+// folders returns the dialogs messages.getDialogs lists as peer key (a user
+// id, or the negated id of a group) -> folder id, for a folder or, when folder is negative, without folder_id.
 func folders(ctx context.Context, t *testing.T, api *tg.Client, folder int) map[int64]int {
 	t.Helper()
 
@@ -33,7 +33,12 @@ func folders(ctx context.Context, t *testing.T, api *tg.Client, folder int) map[
 
 	for _, d := range m.GetDialogs() {
 		d := d.(*tg.Dialog)
-		out[d.Peer.(*tg.PeerUser).UserID] = d.FolderID
+		switch p := d.Peer.(type) {
+		case *tg.PeerUser:
+			out[p.UserID] = d.FolderID
+		case *tg.PeerChat:
+			out[-p.ChatID] = d.FolderID
+		}
 	}
 
 	return out

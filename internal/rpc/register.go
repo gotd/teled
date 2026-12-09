@@ -32,6 +32,14 @@ func (h *Handler) register(d *tg.ServerDispatcher) {
 	d.OnMessagesGetBotCallbackAnswer(h.messagesGetBotCallbackAnswer)
 	d.OnMessagesSetBotCallbackAnswer(h.messagesSetBotCallbackAnswer)
 
+	// Basic groups.
+	d.OnMessagesCreateChat(h.messagesCreateChat)
+	d.OnMessagesGetChats(h.messagesGetChats)
+	d.OnMessagesGetFullChat(h.messagesGetFullChat)
+	d.OnMessagesAddChatUser(h.messagesAddChatUser)
+	d.OnMessagesDeleteChatUser(h.messagesDeleteChatUser)
+	d.OnMessagesEditChatTitle(h.messagesEditChatTitle)
+
 	// Users (M2, storage-backed).
 	d.OnUsersGetUsers(h.usersGetUsers)
 	d.OnUsersGetFullUser(h.usersGetFullUser)

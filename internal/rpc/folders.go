@@ -20,26 +20,28 @@ func (h *Handler) foldersEditPeerFolders(ctx context.Context, folderPeers []tg.I
 
 	// Check everything first, so a bad entry moves nothing.
 	peers := make([]teled.FolderPeer, 0, len(folderPeers))
-	users := []tg.UserClass{h.tgUser(caller, true)}
+	e := newEntities()
 
 	for _, fp := range folderPeers {
 		if fp.FolderID != teled.FolderMain && fp.FolderID != teled.FolderArchive {
 			return nil, tgerr.New(400, "FOLDER_ID_INVALID")
 		}
 
-		peer, err := h.resolvePeerUser(ctx, caller, fp.Peer)
+		peer, err := h.resolvePeer(ctx, caller, fp.Peer)
 		if err != nil {
 			return nil, err
 		}
 
-		peers = append(peers, teled.FolderPeer{PeerUserID: peer.ID, FolderID: fp.FolderID})
-
-		if peer.ID != caller.ID {
-			users = append(users, h.tgUser(peer, false))
-		}
+		peers = append(peers, teled.FolderPeer{Peer: peer.key, FolderID: fp.FolderID})
+		e.peer(peer.key)
 	}
 
-	out := &tg.Updates{Users: users, Date: int(time.Now().Unix())}
+	users, chats, err := h.resolve(ctx, caller.ID, e)
+	if err != nil {
+		return nil, h.internal(ctx, "folder entities", err)
+	}
+
+	out := &tg.Updates{Users: users, Chats: chats, Date: int(time.Now().Unix())}
 	if len(peers) == 0 {
 		return out, nil
 	}
@@ -59,7 +61,7 @@ func folderUpdate(peers []teled.FolderPeer, pts, ptsCount int) *tg.UpdateFolderP
 	u := &tg.UpdateFolderPeers{Pts: pts, PtsCount: ptsCount}
 	for _, p := range peers {
 		u.FolderPeers = append(u.FolderPeers, tg.FolderPeer{
-			Peer:     &tg.PeerUser{UserID: p.PeerUserID},
+			Peer:     tgPeer(p.Peer),
 			FolderID: p.FolderID,
 		})
 	}
