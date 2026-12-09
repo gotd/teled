@@ -36,6 +36,7 @@ type Handler struct {
 	sessions   *sessionRegistry
 	staging    *uploadStaging
 	dispatcher *tg.ServerDispatcher
+	callbacks  *callbackRegistry
 
 	obs observability
 
@@ -53,7 +54,8 @@ func New(lg log.Logger, database teled.DB, store teled.ObjectStore, dc int, host
 	h := &Handler{
 		lg: lg, db: database, store: store, dc: dc, host: host, port: port,
 		sessions: newSessionRegistry(), staging: newUploadStaging(),
-		obs: newObservability(providers),
+		callbacks: newCallbackRegistry(),
+		obs:       newObservability(providers),
 	}
 	d := tg.NewServerDispatcher(h.fallback)
 	h.register(d)

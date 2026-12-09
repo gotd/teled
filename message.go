@@ -26,6 +26,9 @@ type Message struct {
 	FwdDate       time.Time // original send time of a forwarded message
 
 	Pinned bool // pinned by (or for) the viewer
+	// ReplyMarkup is the bot's keyboard (a TL-encoded ReplyMarkupClass), nil
+	// when there is none.
+	ReplyMarkup []byte
 	// Reactions are the participants' reactions, newest first.
 	Reactions []Reaction
 }
@@ -59,6 +62,19 @@ type Outgoing struct {
 	ReplyToLocalID int64
 	FwdFromUserID  int64 // original sender when forwarding, 0 otherwise
 	FwdDate        time.Time
+	// ReplyMarkup is a bot's keyboard, TL-encoded; nil for none.
+	ReplyMarkup []byte
+}
+
+// MessageEdit is a change to a sent message.
+type MessageEdit struct {
+	// Text replaces the text and Entities the entities (TL-encoded, nil to
+	// detect from the text); a nil Text keeps both.
+	Text     *string
+	Entities []byte
+	// ReplyMarkup replaces the keyboard, nil removes it, as in Telegram,
+	// where an edit without reply_markup drops the inline keyboard.
+	ReplyMarkup []byte
 }
 
 // Dialog is one conversation in an account's dialog list.

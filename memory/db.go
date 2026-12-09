@@ -74,6 +74,7 @@ type memMessage struct {
 	replyTo     int64 // global id of the replied message, 0 when none
 	fwdFrom     int64 // original sender of a forwarded message, 0 otherwise
 	fwdDate     time.Time
+	replyMarkup []byte // bot keyboard, TL-encoded; nil for none
 	deleted     bool
 	reactions   map[int64]memReaction // user id -> reaction
 }
@@ -623,6 +624,7 @@ func (d *DB) SendMessage(_ context.Context, out teled.Outgoing) (teled.SentMessa
 		entities:    out.Entities,
 		fwdFrom:     out.FwdFromUserID,
 		fwdDate:     out.FwdDate,
+		replyMarkup: out.ReplyMarkup,
 	}
 
 	if r, ok := d.refs[fromID][out.ReplyToLocalID]; ok && out.ReplyToLocalID != 0 {
@@ -681,7 +683,8 @@ func (d *DB) message(self int64, r *memRef, m *memMessage) teled.Message {
 		FwdFromUserID: m.fwdFrom,
 		FwdDate:       m.fwdDate,
 
-		Pinned: r.pinned,
+		Pinned:      r.pinned,
+		ReplyMarkup: m.replyMarkup,
 	}
 
 	for userID, rc := range m.reactions {
@@ -923,8 +926,8 @@ func (d *DB) MessageByLocal(_ context.Context, self, localID int64) (teled.Messa
 	return d.message(self, r, m), true, nil
 }
 
-// EditMessage updates the text of a message the caller sent.
-func (d *DB) EditMessage(_ context.Context, self, localID int64, text string, entities []byte) (teled.EditResult, error) {
+// EditMessage applies edit to a message the caller sent.
+func (d *DB) EditMessage(_ context.Context, self, localID int64, edit teled.MessageEdit) (teled.EditResult, error) {
 	d.mu.Lock()
 	defer d.mu.Unlock()
 
@@ -938,8 +941,12 @@ func (d *DB) EditMessage(_ context.Context, self, localID int64, text string, en
 		return teled.EditResult{}, teled.ErrMessageID
 	}
 
-	m.text = text
-	m.entities = entities
+	if edit.Text != nil {
+		m.text = *edit.Text
+		m.entities = edit.Entities
+	}
+
+	m.replyMarkup = edit.ReplyMarkup
 	m.editDate = time.Now()
 	res := teled.EditResult{
 		GlobalID:    m.globalID,

@@ -172,6 +172,10 @@ func dmMessage(m teled.Message) *tg.Message {
 		msg.SetReactions(messageReactions(m.Reactions))
 	}
 
+	if markup := decodeMarkup(m.ReplyMarkup); markup != nil {
+		msg.SetReplyMarkup(markup)
+	}
+
 	ents := decodeEntities(m.Entities)
 	if m.Entities == nil {
 		ents = messageEntities(m.Text)

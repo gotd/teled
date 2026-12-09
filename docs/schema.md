@@ -160,6 +160,14 @@ participants of a DM).
 | entities           | BYTEA       | TL-encoded sender entities; NULL: detect     |
 | fwd_from_user_id   | BIGINT      | FK → users(id) ON DELETE SET NULL            |
 | fwd_date           | TIMESTAMPTZ | original date of a forwarded message         |
+| reply_markup       | BYTEA       | TL-encoded bot keyboard; NULL: none          |
+
+Only bots attach `reply_markup`; Telegram ignores it from users. An edit
+replaces the keyboard, and an edit without one drops it. Callback buttons
+are pressed with `messages.getBotCallbackAnswer`: the bot gets
+`updateBotCallbackQuery` and answers with `messages.setBotCallbackAnswer`
+within 10 seconds, or the caller gets `BOT_RESPONSE_TIMEOUT`. Pending
+queries live only in memory.
 
 ## message_refs
 
