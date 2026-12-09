@@ -16,7 +16,7 @@ import (
 
 // listen connects storage's account with updates on and returns the updates
 // the server pushes to it, once its session is known to the server.
-func listen(ctx context.Context, t *testing.T, srv *teledtest.Server, storage *session.StorageMemory) <-chan tg.UpdateClass {
+func listen(ctx context.Context, t *testing.T, srv *teledtest.Server, storage *session.StorageMemory) chan tg.UpdateClass {
 	t.Helper()
 
 	ctx, cancel := context.WithCancel(ctx)
@@ -68,11 +68,21 @@ func listen(ctx context.Context, t *testing.T, srv *teledtest.Server, storage *s
 	return ch
 }
 
-// next returns the first pushed update of type T, skipping others.
-func next[T tg.UpdateClass](t *testing.T, ch <-chan tg.UpdateClass) T {
+// next returns the first pushed update of type T. Updates of other types
+// stay queued: the client handles update containers concurrently, so two
+// pushes may arrive in either order.
+func next[T tg.UpdateClass](t *testing.T, ch chan tg.UpdateClass) T {
 	t.Helper()
 
 	timeout := time.After(10 * time.Second)
+
+	var skipped []tg.UpdateClass
+
+	defer func() {
+		for _, u := range skipped {
+			ch <- u
+		}
+	}()
 
 	for {
 		select {
@@ -80,6 +90,8 @@ func next[T tg.UpdateClass](t *testing.T, ch <-chan tg.UpdateClass) T {
 			if u, ok := u.(T); ok {
 				return u
 			}
+
+			skipped = append(skipped, u)
 		case <-timeout:
 			var zero T
 
