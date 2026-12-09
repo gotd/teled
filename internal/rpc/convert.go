@@ -146,7 +146,7 @@ func replyHeader(m teled.Message) *tg.MessageReplyHeader {
 		return nil
 	}
 
-	r := &tg.MessageReplyHeader{ReplyToMsgID: int(m.ReplyToLocalID), ForumTopic: topic != 0}
+	r := &tg.MessageReplyHeader{ReplyToMsgID: int(m.ReplyToLocalID), ForumTopic: m.Forum && topic != 0}
 
 	switch {
 	case topic == 0:
@@ -161,6 +161,20 @@ func replyHeader(m teled.Message) *tg.MessageReplyHeader {
 	return r
 }
 
+// fromPeer is the sender of a message: nil for a post, which is signed by
+// the channel, and the channel for the copy of a post in its discussion
+// group.
+func fromPeer(m teled.Message) tg.PeerClass {
+	switch {
+	case m.FwdFromChannelID != 0:
+		return &tg.PeerChannel{ChannelID: m.FwdFromChannelID}
+	case m.Post:
+		return nil
+	default:
+		return &tg.PeerUser{UserID: m.FromUserID}
+	}
+}
+
 // dmMessage builds a viewer-relative tg.Message for a DM.
 func dmMessage(m teled.Message) *tg.Message {
 	msg := &tg.Message{
@@ -172,10 +186,7 @@ func dmMessage(m teled.Message) *tg.Message {
 		Date:    int(m.Date.Unix()),
 		Pinned:  m.Pinned,
 	}
-	// A post is signed by the channel, not by the admin who wrote it.
-	if !m.Post {
-		msg.FromID = &tg.PeerUser{UserID: m.FromUserID}
-	}
+	msg.FromID = fromPeer(m)
 
 	if !m.EditDate.IsZero() {
 		msg.EditDate = int(m.EditDate.Unix())
@@ -189,13 +200,29 @@ func dmMessage(m teled.Message) *tg.Message {
 		msg.ReplyTo = reply
 	}
 
-	if m.FwdFromUserID != 0 {
+	switch {
+	case m.FwdFromChannelID != 0:
+		// The copy of a post in the discussion group.
+		channel := &tg.PeerChannel{ChannelID: m.FwdFromChannelID}
+		fwd := tg.MessageFwdHeader{
+			FromID: channel, Date: int(m.FwdDate.Unix()), ChannelPost: int(m.FwdChannelPost),
+			SavedFromPeer: channel, SavedFromMsgID: int(m.FwdChannelPost),
+		}
+		fwd.SetFlags()
+		msg.SetFwdFrom(fwd)
+	case m.FwdFromUserID != 0:
 		fwd := tg.MessageFwdHeader{
 			FromID: &tg.PeerUser{UserID: m.FwdFromUserID},
 			Date:   int(m.FwdDate.Unix()),
 		}
 		fwd.SetFlags()
 		msg.SetFwdFrom(fwd)
+	}
+
+	if d := m.Replies; d != nil {
+		r := tg.MessageReplies{Comments: true, Replies: d.Count, ChannelID: d.GroupID, MaxID: int(d.MaxID), ReadMaxID: int(d.ReadMaxID)}
+		r.SetFlags()
+		msg.SetReplies(r)
 	}
 
 	if len(m.Reactions) > 0 {

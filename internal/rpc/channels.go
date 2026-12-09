@@ -57,6 +57,7 @@ func tgChannel(c teled.Channel, m teled.ChannelMember, member bool) tg.ChatClass
 		ParticipantsCount: c.Members,
 		Username:          c.Username,
 		Forum:             c.Forum,
+		HasLink:           c.LinkedChatID != 0,
 	}
 
 	if member && m.Role != teled.RoleMember {
@@ -161,7 +162,42 @@ func (h *Handler) channelMessage(ctx context.Context, userID, channelID, id int6
 		return teled.Message{}, false
 	}
 
+	h.discussions(ctx, userID, msgs)
+
 	return msgs[0], true
+}
+
+// discussions sets the comment threads of the posts among msgs, which are
+// of one channel.
+func (h *Handler) discussions(ctx context.Context, self int64, msgs []teled.Message) {
+	if len(msgs) == 0 || !msgs[0].Post {
+		return
+	}
+
+	channelID, ok := teled.PeerChannel(msgs[0].Peer)
+	if !ok {
+		return
+	}
+
+	ids := make([]int64, 0, len(msgs))
+	for _, m := range msgs {
+		ids = append(ids, m.LocalID)
+	}
+
+	threads, err := h.db.Discussions(ctx, self, channelID, ids)
+	if err != nil {
+		log.For(h.lg).Error(ctx, "discussions", log.Error(err))
+
+		return
+	}
+
+	for i := range msgs {
+		for j := range threads {
+			if threads[j].PostID == msgs[i].LocalID {
+				msgs[i].Replies = &threads[j]
+			}
+		}
+	}
 }
 
 // sendChannel posts a message to a channel, delivers it to the members and
@@ -195,19 +231,9 @@ func (h *Handler) deliverChannel(
 		return nil, h.internal(ctx, "send channel message", err)
 	}
 
-	date := int(sent.Date.Unix())
-	update := func(userID int64) (*tg.Updates, bool) {
-		m, ok := h.channelMessage(ctx, userID, out.ChannelID, sent.ID)
-		if !ok {
-			return nil, false
-		}
+	h.copyToDiscussion(ctx, out, sent)
 
-		u, err := h.updatesFor(ctx, userID, date, []teled.Message{m},
-			&tg.UpdateNewChannelMessage{Message: messageOf(m), Pts: sent.Pts, PtsCount: 1})
-
-		return u, err == nil
-	}
-
+	update := h.newChannelMessage(ctx, out.ChannelID, sent)
 	h.pushChannel(ctx, out.ChannelID, caller.ID, update)
 
 	u, ok := update(caller.ID)
@@ -218,6 +244,51 @@ func (h *Handler) deliverChannel(
 	u.Updates = append([]tg.UpdateClass{&tg.UpdateMessageID{ID: int(sent.ID), RandomID: out.RandomID}}, u.Updates...)
 
 	return u, nil
+}
+
+// newChannelMessage builds the updateNewChannelMessage of a sent message for
+// each member.
+func (h *Handler) newChannelMessage(ctx context.Context, channelID int64, sent teled.ChannelSent) func(userID int64) (*tg.Updates, bool) {
+	date := int(sent.Date.Unix())
+
+	return func(userID int64) (*tg.Updates, bool) {
+		m, ok := h.channelMessage(ctx, userID, channelID, sent.ID)
+		if !ok {
+			return nil, false
+		}
+
+		u, err := h.updatesFor(ctx, userID, date, []teled.Message{m},
+			&tg.UpdateNewChannelMessage{Message: messageOf(m), Pts: sent.Pts, PtsCount: 1})
+
+		return u, err == nil
+	}
+}
+
+// copyToDiscussion copies a new post of a broadcast channel to its
+// discussion group, where the copy starts the post's comment thread.
+func (h *Handler) copyToDiscussion(ctx context.Context, out teled.ChannelOutgoing, sent teled.ChannelSent) {
+	c, ok, err := h.db.ChannelByID(ctx, out.ChannelID)
+	if err != nil || !ok || c.Megagroup || c.LinkedChatID == 0 || out.Action != nil {
+		return
+	}
+
+	group, ok, err := h.db.ChannelByID(ctx, c.LinkedChatID)
+	if err != nil || !ok {
+		return
+	}
+
+	copied, err := h.db.SendChannelMessage(ctx, teled.ChannelOutgoing{
+		ChannelID: group.ID, FromID: group.CreatorID, Text: out.Text, Entities: out.Entities,
+		RandomID: rand.Int64(), MediaFileID: out.MediaFileID, //nolint:gosec // not a secret
+		FwdFromChannelID: c.ID, FwdChannelPost: sent.ID, FwdDate: sent.Date,
+	})
+	if err != nil {
+		log.For(h.lg).Error(ctx, "copy to discussion", log.Error(err))
+
+		return
+	}
+
+	h.pushChannel(ctx, group.ID, 0, h.newChannelMessage(ctx, group.ID, copied))
 }
 
 // channelService posts a service message with an action.
@@ -327,6 +398,10 @@ func (h *Handler) channelsGetFullChannel(ctx context.Context, in tg.InputChannel
 		CanSetUsername:      p.member.Role == teled.RoleCreator,
 	}
 
+	if c.LinkedChatID != 0 {
+		full.SetLinkedChatID(c.LinkedChatID)
+	}
+
 	if pinned, err := h.db.ChannelPinned(ctx, caller.ID, c.ID, 1); err == nil && len(pinned) > 0 {
 		full.PinnedMsgID = int(pinned[0].LocalID)
 	}
@@ -352,6 +427,10 @@ func (h *Handler) channelsGetFullChannel(ctx context.Context, in tg.InputChannel
 
 	e := newEntities()
 	e.peer(p.key)
+
+	if c.LinkedChatID != 0 {
+		e.peer(teled.ChannelPeer(c.LinkedChatID))
+	}
 
 	users, chats, err := h.resolve(ctx, caller.ID, e)
 	if err != nil {
@@ -739,6 +818,8 @@ func (h *Handler) channelsGetParticipant(
 
 // channelMessages converts channel messages with their entities.
 func (h *Handler) channelMessages(ctx context.Context, self int64, p peerRef, msgs []teled.Message) (*tg.MessagesChannelMessages, error) {
+	h.discussions(ctx, self, msgs)
+
 	res, err := h.messagesOf(ctx, self, p.key, msgs)
 	if err != nil {
 		return nil, err

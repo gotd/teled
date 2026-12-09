@@ -255,7 +255,7 @@ SELECT r.message_id, r.out, m.global_id, m.from_user_id, m.text, m.date, m.edit_
        CASE WHEN m.peer_chat_id IS NOT NULL THEN -m.peer_chat_id
     WHEN m.from_user_id = $1 THEN m.peer_user_id ELSE m.from_user_id END AS other,
        m.entities, rr.message_id, m.fwd_from_user_id, m.fwd_date, r.pinned, m.reply_markup, m.action,
-       COALESCE(m.topic_id, 0),
+       COALESCE(m.topic_id, 0), COALESCE(m.fwd_from_channel_id, 0), COALESCE(m.fwd_channel_post, 0),
        (SELECT jsonb_agg(jsonb_build_object(
                    'user_id', x.user_id, 'emoji', x.reaction, 'my', x.user_id = $1,
                    'date', floor(extract(epoch FROM x.date))::bigint)
@@ -306,7 +306,8 @@ func scanMessage(rows pgx.Rows) (teled.Message, error) {
 
 	if err := rows.Scan(
 		&m.LocalID, &m.Out, &m.GlobalID, &m.FromUserID, &m.Text, &m.Date, &editDate, &m.RandomID, &m.Peer,
-		&m.Entities, &replyTo, &fwdFrom, &fwdDate, &m.Pinned, &m.ReplyMarkup, &m.Action, &m.TopicID, &reactions,
+		&m.Entities, &replyTo, &fwdFrom, &fwdDate, &m.Pinned, &m.ReplyMarkup, &m.Action, &m.TopicID,
+		&m.FwdFromChannelID, &m.FwdChannelPost, &reactions,
 		&fileID, &ownerID, &accessH, &objectKey, &size, &mime, &sha, &fileRef, &kind, &createdAt,
 	); err != nil {
 		return teled.Message{}, err

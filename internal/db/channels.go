@@ -15,13 +15,14 @@ import (
 	"github.com/gotd/teled"
 )
 
-const channelColumns = `c.id, c.access_hash, c.title, c.about, COALESCE(c.username, ''), c.megagroup, c.forum, c.creator_id,
-       c.date, c.pts, c.top_message_id, (SELECT count(*) FROM channel_members x WHERE x.channel_id = c.id)`
+const channelColumns = `c.id, c.access_hash, c.title, c.about, COALESCE(c.username, ''), c.megagroup, c.forum,
+       COALESCE(c.linked_chat_id, 0), c.creator_id, c.date, c.pts, c.top_message_id,
+       (SELECT count(*) FROM channel_members x WHERE x.channel_id = c.id)`
 
 func scanChannel(row pgx.Row) (teled.Channel, error) {
 	var c teled.Channel
 
-	err := row.Scan(&c.ID, &c.AccessHash, &c.Title, &c.About, &c.Username, &c.Megagroup, &c.Forum, &c.CreatorID,
+	err := row.Scan(&c.ID, &c.AccessHash, &c.Title, &c.About, &c.Username, &c.Megagroup, &c.Forum, &c.LinkedChatID, &c.CreatorID,
 		&c.Date, &c.Pts, &c.TopMessageID, &c.Members)
 
 	return c, err
@@ -249,7 +250,7 @@ ORDER BY c.id`, userID)
 			m = &d.Member
 		)
 
-		err := row.Scan(&c.ID, &c.AccessHash, &c.Title, &c.About, &c.Username, &c.Megagroup, &c.Forum, &c.CreatorID,
+		err := row.Scan(&c.ID, &c.AccessHash, &c.Title, &c.About, &c.Username, &c.Megagroup, &c.Forum, &c.LinkedChatID, &c.CreatorID,
 			&c.Date, &c.Pts, &c.TopMessageID, &c.Members,
 			&m.UserID, &m.InviterID, &m.Role, &m.Date, &m.ReadInboxMaxID, &m.ReadOutboxMaxID,
 			&d.TopMessageID, &d.TopDate, &d.UnreadCount)
@@ -355,18 +356,21 @@ func (db *DB) sendChannel(ctx context.Context, out teled.ChannelOutgoing, topic 
 	}
 
 	var fwdDate *time.Time
-	if out.FwdFromUserID != 0 {
+	if out.FwdFromUserID != 0 || out.FwdFromChannelID != 0 {
 		fwdDate = &out.FwdDate
 	}
 
 	if err := tx.QueryRow(ctx, `
 INSERT INTO messages (from_user_id, peer_channel_id, channel_msg_id, text, random_id, media_file_id, entities,
-                      reply_to_global_id, fwd_from_user_id, fwd_date, reply_markup, action, topic_id)
+                      reply_to_global_id, fwd_from_user_id, fwd_date, reply_markup, action, topic_id,
+                      fwd_from_channel_id, fwd_channel_post)
 VALUES ($1, $2, $3, $4, $5, $6, $7,
-        (SELECT global_id FROM messages WHERE peer_channel_id = $2 AND channel_msg_id = $8), $9, $10, $11, $12, $13)
+        (SELECT global_id FROM messages WHERE peer_channel_id = $2 AND channel_msg_id = $8), $9, $10, $11, $12, $13,
+        $14, $15)
 RETURNING global_id, date`,
 		out.FromID, out.ChannelID, sent.ID, out.Text, out.RandomID, nullable(out.MediaFileID), out.Entities,
 		out.ReplyToID, nullable(out.FwdFromUserID), fwdDate, out.ReplyMarkup, out.Action, nullable(out.TopicID),
+		nullable(out.FwdFromChannelID), nullable(out.FwdChannelPost),
 	).Scan(&sent.GlobalID, &sent.Date); err != nil {
 		return teled.ChannelSent{}, gerrors.Wrap(err, "insert message")
 	}
@@ -405,7 +409,7 @@ const channelSelect = `
 SELECT m.channel_msg_id, m.from_user_id = $1, m.global_id, m.from_user_id, m.text, m.date, m.edit_date, m.random_id,
        -1000000000000 - m.peer_channel_id,
        m.entities, rr.channel_msg_id, m.fwd_from_user_id, m.fwd_date, m.pinned, m.reply_markup, m.action,
-       COALESCE(m.topic_id, 0),
+       COALESCE(m.topic_id, 0), COALESCE(m.fwd_from_channel_id, 0), COALESCE(m.fwd_channel_post, 0),
        (SELECT jsonb_agg(jsonb_build_object(
                    'user_id', x.user_id, 'emoji', x.reaction, 'my', x.user_id = $1,
                    'date', floor(extract(epoch FROM x.date))::bigint)
@@ -440,6 +444,7 @@ func (db *DB) channelQuery(ctx context.Context, channelID int64, where string, a
 		}
 
 		m.Post = !c.Megagroup
+		m.Forum = c.Forum
 		out = append(out, m)
 	}
 

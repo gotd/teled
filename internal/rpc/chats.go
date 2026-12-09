@@ -185,9 +185,7 @@ func messageOf(m teled.Message) tg.MessageClass {
 			Action: a,
 		}
 
-		if !m.Post {
-			s.FromID = &tg.PeerUser{UserID: m.FromUserID}
-		}
+		s.FromID = fromPeer(m)
 
 		if reply := replyHeader(m); reply != nil {
 			s.ReplyTo = reply
@@ -239,6 +237,15 @@ func (e *entities) peer(key int64) {
 func (e *entities) message(m teled.Message) {
 	e.user(m.FromUserID, m.FwdFromUserID)
 	e.peer(m.Peer)
+
+	if m.FwdFromChannelID != 0 {
+		e.peer(teled.ChannelPeer(m.FwdFromChannelID))
+	}
+
+	if m.Replies != nil {
+		e.peer(teled.ChannelPeer(m.Replies.GroupID))
+	}
+
 	e.user(actionUsers(decodeAction(m.Action))...)
 }
 

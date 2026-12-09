@@ -18,12 +18,14 @@ type memChannel struct {
 	msgs    map[int64]int64 // message id -> global id
 	log     []teled.UpdateLogEntry
 	topics  map[int64]*memTopic // forum topics by id
+	// reads are the members' read states of topics and reply threads:
+	// thread id -> user id -> state.
+	reads map[int64]map[int64]*memTopicRead
 }
 
-// memTopic is a forum topic with its members' read state.
+// memTopic is a forum topic.
 type memTopic struct {
-	t     teled.Topic
-	reads map[int64]*memTopicRead // user id -> read state
+	t teled.Topic
 }
 
 // memTopicRead is a member's read state of a topic.
@@ -40,12 +42,16 @@ func topicKey(topic int64) int64 {
 	return topic
 }
 
-// read returns userID's read state of a topic, creating it.
-func (t *memTopic) read(userID int64) *memTopicRead {
-	r, ok := t.reads[userID]
+// read returns userID's read state of a topic or thread, creating it.
+func (ch *memChannel) read(thread, userID int64) *memTopicRead {
+	if ch.reads[thread] == nil {
+		ch.reads[thread] = map[int64]*memTopicRead{}
+	}
+
+	r, ok := ch.reads[thread][userID]
 	if !ok {
 		r = &memTopicRead{}
-		t.reads[userID] = r
+		ch.reads[thread][userID] = r
 	}
 
 	return r
@@ -61,10 +67,8 @@ func (ch *memChannel) readInbox(userID, topic int64) int64 {
 
 	read := m.ReadInboxMaxID
 
-	if t, ok := ch.topics[topicKey(topic)]; ok {
-		if r, ok := t.reads[userID]; ok {
-			read = max(read, r.inbox)
-		}
+	if r, ok := ch.reads[topicKey(topic)][userID]; ok {
+		read = max(read, r.inbox)
 	}
 
 	return read
@@ -103,6 +107,7 @@ func (d *DB) CreateChannel(_ context.Context, creatorID int64, title, about stri
 		members: map[int64]*teled.ChannelMember{},
 		msgs:    map[int64]int64{},
 		topics:  map[int64]*memTopic{},
+		reads:   map[int64]map[int64]*memTopicRead{},
 	}
 	ch.members[creatorID] = &teled.ChannelMember{UserID: creatorID, InviterID: creatorID, Role: teled.RoleCreator, Date: now}
 	ch.order = []int64{creatorID}
@@ -335,6 +340,7 @@ func (d *DB) sendChannel(out teled.ChannelOutgoing, before func(ch *memChannel, 
 		action: out.Action, text: out.Text, date: now, randomID: out.RandomID,
 		mediaFileID: out.MediaFileID, entities: out.Entities, fwdFrom: out.FwdFromUserID,
 		fwdDate: out.FwdDate, replyMarkup: out.ReplyMarkup, topic: out.TopicID,
+		fwdChannel: out.FwdFromChannelID, fwdPost: out.FwdChannelPost,
 	}
 
 	if gid, ok := ch.msgs[out.ReplyToID]; ok {
@@ -349,8 +355,8 @@ func (d *DB) sendChannel(out teled.ChannelOutgoing, before func(ch *memChannel, 
 	ch.msgs[m.channelMsgID] = m.globalID
 
 	// Posting reads what came before: in a forum, only the topic.
-	if t, ok := ch.topics[topicKey(m.topic)]; ok && ch.c.Forum {
-		t.read(out.FromID).inbox = m.channelMsgID
+	if _, ok := ch.topics[topicKey(m.topic)]; ok && ch.c.Forum {
+		ch.read(topicKey(m.topic), out.FromID).inbox = m.channelMsgID
 	} else {
 		sender.ReadInboxMaxID = m.channelMsgID
 	}
@@ -372,6 +378,8 @@ func (d *DB) channelMessage(self int64, ch *memChannel, m *memMessage) teled.Mes
 	msg.Pinned = m.pinned
 	msg.Post = !ch.c.Megagroup
 	msg.TopicID = m.topic
+	msg.Forum = ch.c.Forum
+	msg.FwdFromChannelID, msg.FwdChannelPost = m.fwdChannel, m.fwdPost
 	msg.ReplyToLocalID = 0
 
 	if r, ok := d.messages[m.replyTo]; ok && m.replyTo != 0 {
@@ -669,7 +677,6 @@ func (d *DB) SetForum(_ context.Context, channelID int64, forum bool) (teled.Cha
 			t: teled.Topic{
 				ID: teled.GeneralTopicID, Title: "General", CreatorID: ch.c.CreatorID, Date: time.Now(),
 			},
-			reads: map[int64]*memTopicRead{},
 		}
 	}
 
@@ -687,7 +694,6 @@ func (d *DB) CreateTopic(_ context.Context, out teled.ChannelOutgoing, title str
 			t: teled.Topic{
 				ID: m.topic, Title: title, IconColor: iconColor, CreatorID: out.FromID, Date: m.date,
 			},
-			reads: map[int64]*memTopicRead{},
 		}
 	})
 }
@@ -737,7 +743,7 @@ func (d *DB) Topics(_ context.Context, self, channelID int64) ([]teled.Topic, er
 		v.TopDate = v.Date
 		v.ReadInboxMaxID = ch.readInbox(self, id)
 
-		if r, ok := t.reads[self]; ok {
+		if r, ok := ch.reads[id][self]; ok {
 			v.ReadOutboxMaxID = r.outbox
 		}
 
@@ -792,8 +798,10 @@ func (d *DB) ReadTopic(_ context.Context, channelID, topicID, userID, maxID int6
 		return teled.ChannelRead{}, teled.ErrNotMember
 	}
 
-	t, ok := ch.topics[topicID]
-	if !ok {
+	_, topic := ch.topics[topicID]
+	_, root := ch.msgs[topicID]
+
+	if !topic && (ch.c.Forum || !root) {
 		return teled.ChannelRead{}, teled.ErrTopicID
 	}
 
@@ -816,14 +824,14 @@ func (d *DB) ReadTopic(_ context.Context, channelID, topicID, userID, maxID int6
 		}
 	}
 
-	t.read(userID).inbox = res.MaxID
+	ch.read(topicID, userID).inbox = res.MaxID
 
 	for from, id := range senders {
 		if _, ok := ch.members[from]; !ok {
 			continue
 		}
 
-		r := t.read(from)
+		r := ch.read(topicID, from)
 		if id <= r.outbox {
 			continue
 		}
@@ -835,4 +843,86 @@ func (d *DB) ReadTopic(_ context.Context, channelID, topicID, userID, maxID int6
 	sort.Slice(res.Receipts, func(i, j int) bool { return res.Receipts[i].UserID < res.Receipts[j].UserID })
 
 	return res, nil
+}
+
+// SetLinkedChat links a broadcast channel with its discussion group.
+func (d *DB) SetLinkedChat(_ context.Context, channelID, groupID int64) error {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+
+	ch, ok := d.channels[channelID]
+	if !ok {
+		return teled.ErrChannelID
+	}
+
+	var group *memChannel
+	if groupID != 0 {
+		if group, ok = d.channels[groupID]; !ok {
+			return teled.ErrChannelID
+		}
+	}
+
+	for _, c := range []*memChannel{ch, group} {
+		if c == nil {
+			continue
+		}
+
+		if old, ok := d.channels[c.c.LinkedChatID]; ok {
+			old.c.LinkedChatID = 0
+		}
+	}
+
+	ch.c.LinkedChatID = groupID
+	if group != nil {
+		group.c.LinkedChatID = channelID
+	}
+
+	return nil
+}
+
+// Discussions returns the comment threads of posts of a broadcast channel.
+func (d *DB) Discussions(_ context.Context, self, channelID int64, postIDs []int64) ([]teled.Discussion, error) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+
+	ch, ok := d.channels[channelID]
+	if !ok {
+		return nil, teled.ErrChannelID
+	}
+
+	group, ok := d.channels[ch.c.LinkedChatID]
+	if !ok {
+		return nil, nil
+	}
+
+	roots := map[int64]*teled.Discussion{}
+
+	for id, gid := range group.msgs {
+		m := d.messages[gid]
+		if m.deleted || m.fwdChannel != channelID || !slices.Contains(postIDs, m.fwdPost) {
+			continue
+		}
+
+		roots[id] = &teled.Discussion{
+			PostID: m.fwdPost, GroupID: group.c.ID, RootID: id, ReadMaxID: group.readInbox(self, id),
+		}
+	}
+
+	for id, gid := range group.msgs {
+		m := d.messages[gid]
+		if t, ok := roots[m.topic]; ok && !m.deleted {
+			t.Count++
+			t.MaxID = max(t.MaxID, id)
+		}
+	}
+
+	out := make([]teled.Discussion, 0, len(roots))
+	for _, t := range roots {
+		t.ReadMaxID = min(t.ReadMaxID, t.MaxID)
+		out = append(out, *t)
+	}
+
+	sort.Slice(out, func(i, j int) bool { return out[i].PostID < out[j].PostID })
+
+	return out, nil
 }

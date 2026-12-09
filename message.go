@@ -29,9 +29,19 @@ type Message struct {
 	Pinned bool // pinned by (or for) the viewer
 	// Post is a post of a broadcast channel.
 	Post bool
-	// TopicID is the forum topic of a channel message, 0 for General or
-	// outside a forum. A topic's topicCreate message is in the topic itself.
+	// TopicID is the forum topic of a channel message, or in a supergroup
+	// that is not a forum the first message of its reply thread; 0 for none
+	// (General in a forum). A topic's topicCreate message is in the topic
+	// itself.
 	TopicID int64
+	// Forum is a message of a forum.
+	Forum bool
+	// FwdFromChannelID and FwdChannelPost mark the automatic copy of a
+	// channel post in its discussion group.
+	FwdFromChannelID int64
+	FwdChannelPost   int64
+	// Replies is the comment thread of a channel post, nil for none.
+	Replies *Discussion
 	// Action is the TL-encoded MessageAction of a service message, nil for
 	// a regular one.
 	Action []byte
