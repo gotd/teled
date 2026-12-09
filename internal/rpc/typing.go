@@ -22,6 +22,14 @@ func (h *Handler) messagesSetTyping(ctx context.Context, req *tg.MessagesSetTypi
 		return false, err
 	}
 
+	if peer.isChannel {
+		if err := h.typingChannel(ctx, caller, peer, req.Action); err != nil {
+			return false, err
+		}
+
+		return true, nil
+	}
+
 	now := int(time.Now().Unix())
 
 	if peer.isChat {

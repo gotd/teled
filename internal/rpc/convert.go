@@ -139,12 +139,17 @@ func dmMessage(m teled.Message) *tg.Message {
 	msg := &tg.Message{
 		ID:      int(m.LocalID),
 		Out:     m.Out,
-		FromID:  &tg.PeerUser{UserID: m.FromUserID},
+		Post:    m.Post,
 		PeerID:  tgPeer(m.Peer),
 		Message: m.Text,
 		Date:    int(m.Date.Unix()),
 		Pinned:  m.Pinned,
 	}
+	// A post is signed by the channel, not by the admin who wrote it.
+	if !m.Post {
+		msg.FromID = &tg.PeerUser{UserID: m.FromUserID}
+	}
+
 	if !m.EditDate.IsZero() {
 		msg.EditDate = int(m.EditDate.Unix())
 	}

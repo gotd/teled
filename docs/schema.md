@@ -10,7 +10,8 @@ lilith convention). River manages its own tables via its own migrations.
 
 Conventions: `BIGINT` ids, `TIMESTAMPTZ` dates, squirrel dollar placeholders,
 upserts via `ON CONFLICT`. A conversation is named by a peer key: the user id
-for a private chat, the negated chat id for a basic group (as in the Bot API).
+for a private chat, the negated chat id for a basic group, and
+`-1000000000000 - id` for a channel (as in the Bot API).
 Dialog folders, drafts and the update log use peer keys.
 
 ## auth_keys
@@ -150,6 +151,57 @@ member sees the history from the moment they joined, and a member who left
 keeps what they got until then. Joining, leaving and renaming are service
 messages (`action`).
 
+## channels
+
+Broadcast channels and supergroups (`megagroup`). Unlike a basic group, a
+channel's messages are not copied to the members: a message is a `messages`
+row with `peer_channel_id` and its id in the channel (`channel_msg_id`), and
+the channel has one `pts` sequence for everyone, logged in
+`channel_updates_log` and replayed by `updates.getChannelDifference`. A
+channel with a `username` is public: anyone may read and join it.
+
+| Column         | Type        | Constraints                                   |
+|----------------|-------------|-----------------------------------------------|
+| id             | BIGSERIAL   | PRIMARY KEY                                   |
+| access_hash    | BIGINT      | NOT NULL (one for all users)                  |
+| title          | TEXT        | NOT NULL                                      |
+| about          | TEXT        | NOT NULL DEFAULT ''                           |
+| username       | TEXT        | unique case-insensitively; NULL: private      |
+| megagroup      | BOOLEAN     | NOT NULL                                      |
+| creator_id     | BIGINT      | NOT NULL, FK → users(id)                      |
+| date           | TIMESTAMPTZ | NOT NULL DEFAULT now()                        |
+| pts            | INT         | NOT NULL DEFAULT 0                            |
+| top_message_id | BIGINT      | NOT NULL DEFAULT 0 (the last id given out)    |
+
+## channel_members
+
+Members with their role (`creator`, `admin`, `member`) and read state. A new
+member has read everything sent before they joined. Anyone posts in a
+supergroup; only the creator and admins post in a broadcast channel, and
+their posts are signed by the channel.
+
+| Column             | Type        | Constraints                                       |
+|--------------------|-------------|---------------------------------------------------|
+| channel_id         | BIGINT      | NOT NULL, PK, FK → channels(id) ON DELETE CASCADE |
+| user_id            | BIGINT      | NOT NULL, PK, FK → users(id) ON DELETE CASCADE    |
+| inviter_id         | BIGINT      | NOT NULL                                          |
+| role               | TEXT        | NOT NULL                                          |
+| date               | TIMESTAMPTZ | NOT NULL DEFAULT clock_timestamp()                |
+| read_inbox_max_id  | BIGINT      | NOT NULL DEFAULT 0                                |
+| read_outbox_max_id | BIGINT      | NOT NULL DEFAULT 0 (own messages read by others)  |
+
+## channel_updates_log
+
+| Column     | Type        | Constraints                                       |
+|------------|-------------|---------------------------------------------------|
+| channel_id | BIGINT      | NOT NULL, PK, FK → channels(id) ON DELETE CASCADE |
+| pts        | INT         | NOT NULL, PK                                      |
+| pts_count  | INT         | NOT NULL                                          |
+| type       | TEXT        | NOT NULL (new, edit, delete, pin)                 |
+| global_id  | BIGINT      |                                                   |
+| extra      | JSONB       | the message ids; for pin, the state too           |
+| date       | TIMESTAMPTZ | NOT NULL DEFAULT now()                            |
+
 ## dialogs
 
 Not a table: an account's dialog list (top message, read state, unread count)
@@ -172,8 +224,8 @@ bringing the chat back to the main list, and logs that move.
 ## messages
 
 Canonical message content (one row per logical message, shared by both
-participants of a DM or the members of a group). Exactly one of `peer_user_id`
-and `peer_chat_id` is set.
+participants of a DM or the members of a group, or posted to a channel).
+Exactly one of `peer_user_id`, `peer_chat_id` and `peer_channel_id` is set.
 
 | Column             | Type        | Constraints                                  |
 |--------------------|-------------|----------------------------------------------|
@@ -193,6 +245,9 @@ and `peer_chat_id` is set.
 | fwd_date           | TIMESTAMPTZ | original date of a forwarded message         |
 | reply_markup       | BYTEA       | TL-encoded bot keyboard; NULL: none          |
 | action             | BYTEA       | TL-encoded service action; NULL: a message   |
+| peer_channel_id    | BIGINT      | FK → channels(id); NULL outside channels     |
+| channel_msg_id     | BIGINT      | id in the channel, unique per channel        |
+| pinned             | BOOLEAN     | pinned in the channel                        |
 
 Only bots attach `reply_markup`; Telegram ignores it from users. An edit
 replaces the keyboard, and an edit without one drops it. Callback buttons
@@ -307,7 +362,9 @@ horizon are pruned by a River periodic job; clients past the horizon get
 
 - River creates and owns its tables (`river_job`, `river_leader`, ...) via its
   own migration set, run alongside ours at startup.
-- Channels' separate `pts` and secret-chat `qts` are intentionally absent and
-  added when channels land.
+- Secret-chat `qts` is intentionally absent.
+- Channels have no admin promotion, bans, invite links, photos, views or
+  discussion groups yet. A forwarded channel post names the admin who wrote
+  it rather than the channel.
 - A delete removes the canonical message, so in a group it is gone for every
   member, whoever deleted it.

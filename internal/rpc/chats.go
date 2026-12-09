@@ -17,16 +17,26 @@ import (
 // chatTitleMax is the longest title of a group, as in Telegram.
 const chatTitleMax = 128
 
-// peerRef is a resolved conversation: a private chat or a basic group.
+// peerRef is a resolved conversation: a private chat, a basic group or a
+// channel.
 type peerRef struct {
 	key    int64 // peer key
 	user   teled.User
 	chat   teled.Chat
 	isChat bool
+
+	channel   teled.Channel
+	member    teled.ChannelMember // the caller's membership, when isMember
+	isChannel bool
+	isMember  bool
 }
 
-// resolvePeer resolves a private chat or a basic group.
+// resolvePeer resolves a private chat, a basic group or a channel.
 func (h *Handler) resolvePeer(ctx context.Context, caller teled.User, in tg.InputPeerClass) (peerRef, error) {
+	if c, ok := in.(*tg.InputPeerChannel); ok {
+		return h.channelRef(ctx, caller, c.ChannelID, c.AccessHash)
+	}
+
 	if c, ok := in.(*tg.InputPeerChat); ok {
 		chat, err := h.chat(ctx, c.ChatID)
 		if err != nil {
@@ -74,6 +84,10 @@ func (h *Handler) memberChat(ctx context.Context, caller teled.User, id int64) (
 
 // tgPeer converts a peer key.
 func tgPeer(key int64) tg.PeerClass {
+	if channelID, ok := teled.PeerChannel(key); ok {
+		return &tg.PeerChannel{ChannelID: channelID}
+	}
+
 	if chatID, ok := teled.PeerChat(key); ok {
 		return &tg.PeerChat{ChatID: chatID}
 	}
@@ -165,11 +179,16 @@ func messageOf(m teled.Message) tg.MessageClass {
 		s := &tg.MessageService{
 			ID:     int(m.LocalID),
 			Out:    m.Out,
-			FromID: &tg.PeerUser{UserID: m.FromUserID},
+			Post:   m.Post,
 			PeerID: tgPeer(m.Peer),
 			Date:   int(m.Date.Unix()),
 			Action: a,
 		}
+
+		if !m.Post {
+			s.FromID = &tg.PeerUser{UserID: m.FromUserID}
+		}
+
 		s.SetFlags()
 
 		return s
@@ -180,12 +199,13 @@ func messageOf(m teled.Message) tg.MessageClass {
 
 // entities collects the users and groups a response mentions.
 type entities struct {
-	users map[int64]struct{}
-	chats map[int64]struct{}
+	users    map[int64]struct{}
+	chats    map[int64]struct{}
+	channels map[int64]struct{}
 }
 
 func newEntities() *entities {
-	return &entities{users: map[int64]struct{}{}, chats: map[int64]struct{}{}}
+	return &entities{users: map[int64]struct{}{}, chats: map[int64]struct{}{}, channels: map[int64]struct{}{}}
 }
 
 func (e *entities) user(ids ...int64) {
@@ -197,6 +217,12 @@ func (e *entities) user(ids ...int64) {
 }
 
 func (e *entities) peer(key int64) {
+	if channelID, ok := teled.PeerChannel(key); ok {
+		e.channels[channelID] = struct{}{}
+
+		return
+	}
+
 	if chatID, ok := teled.PeerChat(key); ok {
 		e.chats[chatID] = struct{}{}
 
@@ -248,6 +274,27 @@ func (h *Handler) resolve(ctx context.Context, self int64, e *entities) ([]tg.Us
 	outChats := make([]tg.ChatClass, 0, len(chats))
 	for _, c := range chats {
 		outChats = append(outChats, tgChat(c, self))
+	}
+
+	channelIDs := make([]int64, 0, len(e.channels))
+	for id := range e.channels {
+		channelIDs = append(channelIDs, id)
+	}
+
+	slices.Sort(channelIDs)
+
+	channels, err := h.db.ChannelsByIDs(ctx, channelIDs)
+	if err != nil {
+		return nil, nil, err
+	}
+
+	for _, c := range channels {
+		m, ok, err := h.db.ChannelMember(ctx, c.ID, self)
+		if err != nil {
+			return nil, nil, err
+		}
+
+		outChats = append(outChats, tgChannel(c, m, ok))
 	}
 
 	return outUsers, outChats, nil

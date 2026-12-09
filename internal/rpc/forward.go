@@ -3,6 +3,7 @@ package rpc
 import (
 	"context"
 	"errors"
+	"slices"
 
 	"github.com/gotd/td/tg"
 	"github.com/gotd/td/tgerr"
@@ -33,20 +34,16 @@ func (h *Handler) messagesForwardMessages(ctx context.Context, req *tg.MessagesF
 		return nil, tgerr.New(400, "RANDOM_ID_INVALID")
 	}
 
+	if to.isChannel {
+		if err := to.writable(); err != nil {
+			return nil, err
+		}
+	}
+
 	// Check every id first, so a bad one forwards nothing.
-	msgs := make([]teled.Message, len(req.ID))
-
-	for i, id := range req.ID {
-		m, ok, err := h.db.MessageByLocal(ctx, caller.ID, int64(id))
-		if err != nil {
-			return nil, h.internal(ctx, "forwarded message", err)
-		}
-
-		if !ok || m.Peer != from.key || m.Action != nil {
-			return nil, tgerr.New(400, "MESSAGE_ID_INVALID")
-		}
-
-		msgs[i] = m
+	msgs, err := h.forwarded(ctx, caller, from, req.ID)
+	if err != nil {
+		return nil, err
 	}
 
 	var (
@@ -73,6 +70,28 @@ func (h *Handler) messagesForwardMessages(ctx context.Context, req *tg.MessagesF
 			if m.FwdFromUserID != 0 {
 				out.FwdFromUserID, out.FwdDate = m.FwdFromUserID, m.FwdDate
 			}
+		}
+
+		if to.isChannel {
+			u, err := h.sendChannel(ctx, caller, teled.ChannelOutgoing{
+				ChannelID: to.channel.ID, FromID: caller.ID, Text: out.Text, Entities: out.Entities,
+				RandomID: out.RandomID, MediaFileID: out.MediaFileID,
+				FwdFromUserID: out.FwdFromUserID, FwdDate: out.FwdDate,
+			})
+			if err != nil {
+				return nil, err
+			}
+
+			updates = append(updates, u.Updates...)
+			date = u.Date
+
+			if id, ok := u.Updates[0].(*tg.UpdateMessageID); ok {
+				if m, ok := h.channelMessage(ctx, caller.ID, to.channel.ID, int64(id.ID)); ok {
+					sentMsg = append(sentMsg, m)
+				}
+			}
+
+			continue
 		}
 
 		sent, err := h.db.SendMessage(ctx, out)
@@ -105,4 +124,52 @@ func (h *Handler) messagesForwardMessages(ctx context.Context, req *tg.MessagesF
 	}
 
 	return res, nil
+}
+
+// forwarded returns the messages to forward, in the order of ids; a bad id
+// fails them all.
+func (h *Handler) forwarded(ctx context.Context, caller teled.User, from peerRef, ids []int) ([]teled.Message, error) {
+	msgs := make([]teled.Message, len(ids))
+
+	if from.isChannel {
+		if err := from.readable(); err != nil {
+			return nil, err
+		}
+
+		want := make([]int64, len(ids))
+		for i, id := range ids {
+			want[i] = int64(id)
+		}
+
+		found, err := h.db.ChannelMessages(ctx, caller.ID, from.channel.ID, want)
+		if err != nil {
+			return nil, h.internal(ctx, "forwarded message", err)
+		}
+
+		for i, id := range ids {
+			j := slices.IndexFunc(found, func(m teled.Message) bool { return m.LocalID == int64(id) })
+			if j < 0 || found[j].Action != nil {
+				return nil, tgerr.New(400, "MESSAGE_ID_INVALID")
+			}
+
+			msgs[i] = found[j]
+		}
+
+		return msgs, nil
+	}
+
+	for i, id := range ids {
+		m, ok, err := h.db.MessageByLocal(ctx, caller.ID, int64(id))
+		if err != nil {
+			return nil, h.internal(ctx, "forwarded message", err)
+		}
+
+		if !ok || m.Peer != from.key || m.Action != nil {
+			return nil, tgerr.New(400, "MESSAGE_ID_INVALID")
+		}
+
+		msgs[i] = m
+	}
+
+	return msgs, nil
 }

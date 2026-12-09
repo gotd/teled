@@ -32,6 +32,9 @@ type DB struct {
 	chats   map[int64]*teled.Chat
 	chatSeq int64
 
+	channels   map[int64]*memChannel
+	channelSeq int64
+
 	// refs is the per-account message view: user id -> local id -> ref.
 	refs map[int64]map[int64]*memRef
 
@@ -69,6 +72,11 @@ type memMessage struct {
 	from     int64
 	peer     int64 // the other user of a private chat, 0 in a group
 	chat     int64 // the group, 0 in a private chat
+	// channel and channelMsgID place a message of a channel, which has no
+	// per-account copies.
+	channel      int64
+	channelMsgID int64
+	pinned       bool // pinned in a channel
 	// holders are the users with a copy of the message.
 	holders     []int64
 	action      []byte // service message action, TL-encoded
@@ -120,6 +128,7 @@ func NewDB() *DB {
 		users:       make(map[int64]*memUser),
 		messages:    make(map[int64]*memMessage),
 		chats:       make(map[int64]*teled.Chat),
+		channels:    make(map[int64]*memChannel),
 		refs:        make(map[int64]map[int64]*memRef),
 		updates:     make(map[int64][]teled.UpdateLogEntry),
 		files:       make(map[int64]*teled.File),

@@ -246,6 +246,63 @@ type DB interface {
 	RemoveChatMember(ctx context.Context, chatID, userID int64) (Chat, error)
 	// EditChatTitle renames a basic group.
 	EditChatTitle(ctx context.Context, chatID int64, title string) (Chat, error)
+	// CreateChannel creates a broadcast channel or a supergroup with the
+	// creator as its only member.
+	CreateChannel(ctx context.Context, creatorID int64, title, about string, megagroup bool) (Channel, error)
+	// ChannelByID returns a channel.
+	ChannelByID(ctx context.Context, id int64) (Channel, bool, error)
+	// ChannelsByIDs returns the channels that exist among ids.
+	ChannelsByIDs(ctx context.Context, ids []int64) ([]Channel, error)
+	// ChannelByUsername returns a public channel.
+	ChannelByUsername(ctx context.Context, username string) (Channel, bool, error)
+	// EditChannel changes the given fields (nil leaves one as it is); an empty
+	// username makes the channel private.
+	EditChannel(ctx context.Context, id int64, title, about, username *string) (Channel, error)
+	// ChannelMember returns a member of a channel.
+	ChannelMember(ctx context.Context, channelID, userID int64) (ChannelMember, bool, error)
+	// ChannelMembers returns members by join date, creator first.
+	ChannelMembers(ctx context.Context, channelID int64, offset, limit int) ([]ChannelMember, error)
+	// JoinChannel adds a member who has read everything sent so far. It
+	// returns ErrChannelID for an unknown channel and ErrChatMember when the
+	// user is a member.
+	JoinChannel(ctx context.Context, channelID, userID, inviterID int64) (ChannelMember, error)
+	// LeaveChannel removes a member; ErrNotMember when not one.
+	LeaveChannel(ctx context.Context, channelID, userID int64) error
+	// ChannelDialogs returns the channels userID is a member of.
+	ChannelDialogs(ctx context.Context, userID int64) ([]ChannelDialog, error)
+	// SendChannelMessage persists a message with the channel's next id and
+	// pts, and marks it read for the sender.
+	SendChannelMessage(ctx context.Context, msg ChannelOutgoing) (ChannelSent, error)
+	// ChannelHistory returns up to limit messages as self sees them, newest
+	// first; with offsetID > 0 only messages with a smaller id.
+	ChannelHistory(ctx context.Context, self, channelID, offsetID int64, limit int) ([]Message, error)
+	// ChannelHistoryAfter returns up to limit messages with an id greater
+	// than minID, oldest first.
+	ChannelHistoryAfter(ctx context.Context, self, channelID, minID int64, limit int) ([]Message, error)
+	// SearchChannel returns messages whose text matches query, newest first.
+	SearchChannel(ctx context.Context, self, channelID int64, query string, limit int) ([]Message, error)
+	// ChannelPinned returns the pinned messages, newest first.
+	ChannelPinned(ctx context.Context, self, channelID int64, limit int) ([]Message, error)
+	// ChannelMessages returns the messages among ids that exist, in no order.
+	ChannelMessages(ctx context.Context, self, channelID int64, ids []int64) ([]Message, error)
+	// EditChannelMessage applies an edit and logs it; ErrMessageID when the
+	// message does not exist.
+	EditChannelMessage(ctx context.Context, channelID, id int64, edit MessageEdit) (ChannelChange, error)
+	// DeleteChannelMessages deletes the messages among ids that exist and
+	// logs it; a zero PtsCount when none did.
+	DeleteChannelMessages(ctx context.Context, channelID int64, ids []int64) (ChannelChange, error)
+	// PinChannelMessage pins or unpins a message for every member and logs
+	// it; ErrMessageID when the message does not exist.
+	PinChannelMessage(ctx context.Context, channelID, id int64, pinned bool) (ChannelChange, error)
+	// SetChannelReaction sets (or, with an empty emoji, removes) a member's
+	// reaction; ErrMessageID when the message does not exist.
+	SetChannelReaction(ctx context.Context, channelID, id, userID int64, emoji string) error
+	// ReadChannel marks the channel read by a member up to maxID.
+	ReadChannel(ctx context.Context, channelID, userID, maxID int64) (ChannelRead, error)
+	// ChannelDifference returns the channel's log entries with pts greater
+	// than sincePts (up to limit) and its current pts. Message entries carry
+	// the message ids in Extra (EncodeDeleted).
+	ChannelDifference(ctx context.Context, channelID int64, sincePts, limit int) ([]UpdateLogEntry, int, error)
 	// PinMessage pins (or unpins) the caller's message by local id. Unless
 	// oneSide is set, the pin applies to the other participant's copy too. A
 	// pts is allocated and logged for everyone the pin applies to. It returns
