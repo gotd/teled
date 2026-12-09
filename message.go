@@ -15,6 +15,7 @@ type Message struct {
 	EditDate   time.Time // zero if never edited
 	RandomID   int64     // sender-provided dedup id
 	Media      *File     // attached media, nil when text-only
+	Poll       *Poll     // the poll, nil for none
 
 	// Entities are the sender's formatting, TL-encoded; nil when the sender
 	// gave none (then they are detected from the text).
@@ -78,6 +79,7 @@ type Outgoing struct {
 	Entities       []byte // TL-encoded, nil to detect from the text
 	RandomID       int64  // sender-provided dedup id
 	MediaFileID    int64  // stored media to attach, 0 for none
+	Poll           *Poll  // a poll to attach, nil for none
 	// ReplyToLocalID is the sender's id of the message replied to; an id the
 	// sender does not have is ignored.
 	ReplyToLocalID int64

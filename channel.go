@@ -86,6 +86,7 @@ type ChannelOutgoing struct {
 	Entities    []byte
 	RandomID    int64
 	MediaFileID int64
+	Poll        *Poll // a poll to attach, nil for none
 	ReplyToID   int64 // channel message id, 0 when not a reply
 	// TopicID is the forum topic the message goes to, or in a supergroup
 	// that is not a forum the first message of its reply thread; 0 for

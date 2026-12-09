@@ -340,7 +340,7 @@ func (d *DB) sendChannel(out teled.ChannelOutgoing, before func(ch *memChannel, 
 		action: out.Action, text: out.Text, date: now, randomID: out.RandomID,
 		mediaFileID: out.MediaFileID, entities: out.Entities, fwdFrom: out.FwdFromUserID,
 		fwdDate: out.FwdDate, replyMarkup: out.ReplyMarkup, topic: out.TopicID,
-		fwdChannel: out.FwdFromChannelID, fwdPost: out.FwdChannelPost,
+		fwdChannel: out.FwdFromChannelID, fwdPost: out.FwdChannelPost, poll: newPoll(out.Poll),
 	}
 
 	if gid, ok := ch.msgs[out.ReplyToID]; ok {

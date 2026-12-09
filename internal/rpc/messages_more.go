@@ -335,6 +335,10 @@ func (h *Handler) messagesEditMessage(ctx context.Context, req *tg.MessagesEditM
 		return nil, err
 	}
 
+	if media, ok := req.Media.(*tg.InputMediaPoll); ok {
+		return h.closePoll(ctx, req, media)
+	}
+
 	entities, err := encodeEntities(req.Entities)
 	if err != nil {
 		return nil, tgerr.New(400, "ENTITY_BOUNDS_INVALID")

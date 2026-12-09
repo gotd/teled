@@ -375,6 +375,10 @@ RETURNING global_id, date`,
 		return teled.ChannelSent{}, gerrors.Wrap(err, "insert message")
 	}
 
+	if err := insertPoll(ctx, tx, sent.GlobalID, out.Poll); err != nil {
+		return teled.ChannelSent{}, err
+	}
+
 	// Posting reads what came before: in a forum, only the topic.
 	if forum {
 		_, err = tx.Exec(ctx, `
@@ -415,6 +419,13 @@ SELECT m.channel_msg_id, m.from_user_id = $1, m.global_id, m.from_user_id, m.tex
                    'date', floor(extract(epoch FROM x.date))::bigint)
                ORDER BY x.date DESC, x.user_id)
         FROM message_reactions x WHERE x.global_id = m.global_id) AS reactions,
+       (SELECT p.poll || jsonb_build_object('closed', p.closed, 'votes', COALESCE((
+                   SELECT jsonb_agg(jsonb_build_object(
+                              'user_id', v.user_id, 'option', v.option, 'my', v.user_id = $1,
+                              'date', floor(extract(epoch FROM v.date))::bigint)
+                          ORDER BY v.date DESC, v.user_id, v.option)
+                   FROM poll_votes v WHERE v.global_id = p.global_id), '[]'::jsonb))
+        FROM polls p WHERE p.global_id = m.global_id) AS poll,
        f.id, f.owner_user_id, f.access_hash, f.object_key, f.size, f.mime, f.sha256, f.file_reference, f.kind, f.created_at
 FROM messages m
 LEFT JOIN files f ON f.id = m.media_file_id

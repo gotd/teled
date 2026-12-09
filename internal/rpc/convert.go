@@ -196,6 +196,10 @@ func dmMessage(m teled.Message) *tg.Message {
 		msg.Media = photoMedia(*m.Media)
 	}
 
+	if m.Poll != nil {
+		msg.Media = pollMedia(m.GlobalID, m.Poll)
+	}
+
 	if reply := replyHeader(m); reply != nil {
 		msg.ReplyTo = reply
 	}

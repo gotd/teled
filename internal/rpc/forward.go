@@ -65,6 +65,14 @@ func (h *Handler) messagesForwardMessages(ctx context.Context, req *tg.MessagesF
 			out.MediaFileID = m.Media.ID
 		}
 
+		if m.Poll != nil {
+			// A forwarded poll starts afresh: teled does not share votes
+			// between copies.
+			poll := *m.Poll
+			poll.Closed, poll.Votes = false, nil
+			out.Poll = &poll
+		}
+
 		if !req.DropAuthor {
 			out.FwdFromUserID, out.FwdDate = m.FromUserID, m.Date
 			if m.FwdFromUserID != 0 {
@@ -75,7 +83,7 @@ func (h *Handler) messagesForwardMessages(ctx context.Context, req *tg.MessagesF
 		if to.isChannel {
 			u, err := h.sendChannel(ctx, caller, teled.ChannelOutgoing{
 				ChannelID: to.channel.ID, FromID: caller.ID, Text: out.Text, Entities: out.Entities,
-				RandomID: out.RandomID, MediaFileID: out.MediaFileID,
+				RandomID: out.RandomID, MediaFileID: out.MediaFileID, Poll: out.Poll,
 				FwdFromUserID: out.FwdFromUserID, FwdDate: out.FwdDate, TopicID: int64(req.TopMsgID),
 			})
 			if err != nil {

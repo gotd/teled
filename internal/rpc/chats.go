@@ -246,6 +246,12 @@ func (e *entities) message(m teled.Message) {
 		e.peer(teled.ChannelPeer(m.Replies.GroupID))
 	}
 
+	if m.Poll != nil && m.Poll.PublicVoters {
+		for _, v := range m.Poll.Votes {
+			e.user(v.UserID)
+		}
+	}
+
 	e.user(actionUsers(decodeAction(m.Action))...)
 }
 

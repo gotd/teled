@@ -345,6 +345,31 @@ a new one replaces the old (`messages.sendReaction`).
 Reaction changes carry no pts, as in Telegram, so they are not in
 `updates_log`.
 
+## polls
+
+The poll of a message, sent with `messages.sendMedia` (`inputMediaPoll`) and
+closed by its author with `messages.editMessage`. The poll id is the
+message's `global_id`; an answer's option is its index as a decimal string.
+
+| Column    | Type    | Constraints                                              |
+|-----------|---------|----------------------------------------------------------|
+| global_id | BIGINT  | PK, FK → messages(global_id) ON DELETE CASCADE           |
+| poll      | JSONB   | NOT NULL (question, answers, flags, quiz answer, solution) |
+| closed    | BOOLEAN | NOT NULL DEFAULT FALSE                                   |
+
+## poll_votes
+
+One row per answer a user chose (`messages.sendVote`, which replaces them).
+Votes push `updateMessagePoll` to everyone with the message; like
+reactions, they carry no pts.
+
+| Column    | Type        | Constraints                                        |
+|-----------|-------------|----------------------------------------------------|
+| global_id | BIGINT      | NOT NULL, PK, FK → polls(global_id) ON DELETE CASCADE |
+| user_id   | BIGINT      | NOT NULL, PK                                       |
+| option    | INT         | NOT NULL, PK (the answer's index)                  |
+| date      | TIMESTAMPTZ | NOT NULL DEFAULT now()                             |
+
 ## files
 
 Media metadata. Blob bytes live in the `ObjectStore` under `object_key`.
@@ -423,5 +448,8 @@ horizon are pruned by a River periodic job; clients past the horizon get
 - Forum topics have no icons (emoji), pinning, hiding or deletion
   (`messages.deleteTopicHistory`) yet, and topic changes are not logged for
   `updates.getChannelDifference` beyond their service messages.
+- Polls have no close dates, open answers, answer media, entities in the
+  question or `messages.getPollVotes`; a forwarded poll starts afresh
+  instead of sharing votes with the original.
 - A delete removes the canonical message, so in a group it is gone for every
   member, whoever deleted it.
