@@ -312,7 +312,16 @@ type DB interface {
 	// Topics returns the topics of a forum with self's read state, those
 	// with the newest message first.
 	Topics(ctx context.Context, self, channelID int64) ([]Topic, error)
-	// ReadTopic marks a topic read by a member up to maxID.
+	// SetLinkedChat links a broadcast channel with its discussion group, or
+	// unlinks it for groupID 0. Both sides point at each other; a previous
+	// link of either is undone.
+	SetLinkedChat(ctx context.Context, channelID, groupID int64) error
+	// Discussions returns the comment threads of posts of a broadcast
+	// channel, as self sees them; a post with no copy in the discussion
+	// group is left out.
+	Discussions(ctx context.Context, self, channelID int64, postIDs []int64) ([]Discussion, error)
+	// ReadTopic marks a topic read by a member up to maxID: a forum topic,
+	// or the reply thread of a message outside a forum.
 	ReadTopic(ctx context.Context, channelID, topicID, userID, maxID int64) (ChannelRead, error)
 	// ChannelDifference returns the channel's log entries with pts greater
 	// than sincePts (up to limit) and its current pts. Message entries carry

@@ -2,11 +2,9 @@ package rpc
 
 import (
 	"context"
-	"errors"
 	"math/rand/v2"
 	"slices"
 	"strings"
-	"time"
 
 	"github.com/gotd/td/tg"
 	"github.com/gotd/td/tgerr"
@@ -86,8 +84,22 @@ func (h *Handler) sendTopic(ctx context.Context, caller teled.User, out teled.Ch
 		return 0, h.internal(ctx, "lookup channel", err)
 	}
 
-	if !ok || !c.Forum {
+	if !ok {
 		return 0, nil
+	}
+
+	if !c.Forum {
+		// Outside a forum, a reply joins the thread of the message replied
+		// to, which starts at that message.
+		if !c.Megagroup || out.ReplyToID == 0 {
+			return 0, nil
+		}
+
+		if m, ok := h.channelMessage(ctx, caller.ID, c.ID, out.ReplyToID); ok && m.TopicID != 0 {
+			return m.TopicID, nil
+		}
+
+		return out.ReplyToID, nil
 	}
 
 	id := out.TopicID
@@ -381,91 +393,4 @@ func (h *Handler) messagesEditForumTopic(ctx context.Context, req *tg.MessagesEd
 	return h.deliverChannel(ctx, caller, out, func() (teled.ChannelSent, error) {
 		return h.db.SendChannelMessage(ctx, out)
 	})
-}
-
-// messagesGetReplies returns the messages of a forum topic.
-func (h *Handler) messagesGetReplies(ctx context.Context, req *tg.MessagesGetRepliesRequest) (tg.MessagesMessagesClass, error) {
-	caller, err := h.requireCaller(ctx)
-	if err != nil {
-		return nil, err
-	}
-
-	p, err := h.resolvePeer(ctx, caller, req.Peer)
-	if err != nil {
-		return nil, err
-	}
-
-	if err := p.readable(); err != nil {
-		return nil, err
-	}
-
-	if !p.isChannel || !p.channel.Forum {
-		return nil, tgerr.New(400, "MSG_ID_INVALID")
-	}
-
-	if _, ok, err := h.topic(ctx, caller.ID, p.channel.ID, int64(req.MsgID)); err != nil || !ok {
-		if err != nil {
-			return nil, err
-		}
-
-		return nil, tgerr.New(400, "MSG_ID_INVALID")
-	}
-
-	limit := req.Limit
-	if limit <= 0 || limit > historyMaxLimit {
-		limit = historyDefaultLimit
-	}
-
-	msgs, err := h.history(ctx, caller.ID, p.key, int64(req.MsgID), req.OffsetID, req.AddOffset, limit)
-	if err != nil {
-		return nil, h.internal(ctx, "topic history", err)
-	}
-
-	msgs = slices.DeleteFunc(msgs, func(m teled.Message) bool {
-		return (req.MinID > 0 && m.LocalID <= int64(req.MinID)) || (req.MaxID > 0 && m.LocalID >= int64(req.MaxID))
-	})
-
-	return h.channelMessages(ctx, caller.ID, p, msgs)
-}
-
-// messagesReadDiscussion marks a forum topic read.
-func (h *Handler) messagesReadDiscussion(ctx context.Context, req *tg.MessagesReadDiscussionRequest) (bool, error) {
-	caller, err := h.requireCaller(ctx)
-	if err != nil {
-		return false, err
-	}
-
-	p, err := h.forum(ctx, caller, req.Peer)
-	if err != nil {
-		return false, err
-	}
-
-	if !p.isMember {
-		return false, tgerr.New(400, "CHANNEL_PRIVATE")
-	}
-
-	res, err := h.db.ReadTopic(ctx, p.channel.ID, int64(req.MsgID), caller.ID, int64(req.ReadMaxID))
-	if errors.Is(err, teled.ErrTopicID) {
-		return false, tgerr.New(400, "MSG_ID_INVALID")
-	}
-
-	if err != nil {
-		return false, h.internal(ctx, "read topic", err)
-	}
-
-	now := int(time.Now().Unix())
-	e := newEntities()
-	e.peer(p.key)
-
-	inbox := &tg.UpdateReadChannelDiscussionInbox{ChannelID: p.channel.ID, TopMsgID: req.MsgID, ReadMaxID: int(res.MaxID)}
-	inbox.SetFlags()
-	h.pushWith(ctx, caller.ID, now, e, inbox)
-
-	for _, rc := range res.Receipts {
-		h.pushWith(ctx, rc.UserID, now, e, &tg.UpdateReadChannelDiscussionOutbox{
-			ChannelID: p.channel.ID, TopMsgID: req.MsgID, ReadMaxID: int(rc.MaxID),
-		})
-	}
-
-	return true, nil
 }

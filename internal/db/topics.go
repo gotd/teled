@@ -143,16 +143,24 @@ func (db *DB) ReadTopic(ctx context.Context, channelID, topicID, userID, maxID i
 		return teled.ChannelRead{}, gerrors.Wrap(err, "member")
 	}
 
+	// A forum topic, or outside a forum the first message of a thread.
+	var exists bool
+	if err := tx.QueryRow(ctx, `
+SELECT EXISTS (SELECT 1 FROM channel_topics WHERE channel_id = $1 AND id = $2)
+    OR (NOT $3 AND EXISTS (SELECT 1 FROM messages WHERE peer_channel_id = $1 AND channel_msg_id = $2))`,
+		channelID, topicID, c.Forum).Scan(&exists); err != nil {
+		return teled.ChannelRead{}, gerrors.Wrap(err, "topic")
+	}
+
+	if !exists {
+		return teled.ChannelRead{}, teled.ErrTopicID
+	}
+
 	var topicRead int64
 	if err := tx.QueryRow(ctx, `
-SELECT COALESCE(tr.read_inbox_max_id, 0) FROM channel_topics t
-LEFT JOIN channel_topic_reads tr ON tr.channel_id = t.channel_id AND tr.topic_id = t.id AND tr.user_id = $3
-WHERE t.channel_id = $1 AND t.id = $2`, channelID, topicID, userID).Scan(&topicRead); err != nil {
-		if errors.Is(err, pgx.ErrNoRows) {
-			return teled.ChannelRead{}, teled.ErrTopicID
-		}
-
-		return teled.ChannelRead{}, gerrors.Wrap(err, "topic")
+SELECT COALESCE(max(read_inbox_max_id), 0) FROM channel_topic_reads
+WHERE channel_id = $1 AND topic_id = $2 AND user_id = $3`, channelID, topicID, userID).Scan(&topicRead); err != nil {
+		return teled.ChannelRead{}, gerrors.Wrap(err, "topic read")
 	}
 
 	prev := max(memberRead, topicRead)

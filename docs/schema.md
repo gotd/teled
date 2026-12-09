@@ -169,6 +169,7 @@ channel with a `username` is public: anyone may read and join it.
 | username       | TEXT        | unique case-insensitively; NULL: private      |
 | megagroup      | BOOLEAN     | NOT NULL                                      |
 | forum          | BOOLEAN     | NOT NULL DEFAULT FALSE (split into topics)    |
+| linked_chat_id | BIGINT      | FK → channels(id); the discussion group / its channel |
 | creator_id     | BIGINT      | NOT NULL, FK → users(id)                      |
 | date           | TIMESTAMPTZ | NOT NULL DEFAULT now()                        |
 | pts            | INT         | NOT NULL DEFAULT 0                            |
@@ -211,18 +212,29 @@ messages from admins and its creator, who also rename and close it.
 | date       | TIMESTAMPTZ | NOT NULL DEFAULT clock_timestamp()                |
 | closed     | BOOLEAN     | NOT NULL DEFAULT FALSE                            |
 
+## Discussion groups and reply threads
+
+`channels.setDiscussionGroup` links a broadcast channel with a supergroup,
+both ways (`linked_chat_id`). Each new post of the channel is copied to the
+group, sent by the channel (`fwd_from_channel_id`, `fwd_channel_post`); the
+copy starts the post's comment thread. Outside a forum, a reply in a
+supergroup joins the thread of the message it replies to, and `topic_id` is
+the thread's first message. `messages.getDiscussionMessage`, `getReplies` and
+`readDiscussion` take a post and work on its thread in the group; a post
+carries `replies` (count, newest comment, the reader's read state).
+
 ## channel_topic_reads
 
-A member's read state of a topic, set by `messages.readDiscussion` and by
-posting to the topic. A member has read a message of a topic when its id is at
+A member's read state of a forum topic or a reply thread, set by
+`messages.readDiscussion` and by posting to a topic. A member has read a message of a topic when its id is at
 most the greater of the topic's and the channel's `read_inbox_max_id`, so
 `channels.readHistory` reads every topic. A forum dialog's unread count is the
 sum over its topics.
 
 | Column             | Type   | Constraints                                                     |
 |--------------------|--------|-----------------------------------------------------------------|
-| channel_id         | BIGINT | NOT NULL, PK                                                    |
-| topic_id           | BIGINT | NOT NULL, PK, FK (channel_id, topic_id) → channel_topics        |
+| channel_id         | BIGINT | NOT NULL, PK, FK → channels(id) ON DELETE CASCADE               |
+| topic_id           | BIGINT | NOT NULL, PK (a topic or a thread's first message)              |
 | user_id            | BIGINT | NOT NULL, PK, FK → users(id) ON DELETE CASCADE                  |
 | read_inbox_max_id  | BIGINT | NOT NULL DEFAULT 0                                              |
 | read_outbox_max_id | BIGINT | NOT NULL DEFAULT 0 (own messages of the topic read by others)   |
@@ -285,7 +297,9 @@ Exactly one of `peer_user_id`, `peer_chat_id` and `peer_channel_id` is set.
 | peer_channel_id    | BIGINT      | FK → channels(id); NULL outside channels     |
 | channel_msg_id     | BIGINT      | id in the channel, unique per channel        |
 | pinned             | BOOLEAN     | pinned in the channel                        |
-| topic_id           | BIGINT      | forum topic; NULL: General or not a forum    |
+| topic_id           | BIGINT      | forum topic or thread; NULL: General / none  |
+| fwd_from_channel_id| BIGINT      | the channel of a post copied to its group    |
+| fwd_channel_post   | BIGINT      | the id of that post in the channel           |
 
 Only bots attach `reply_markup`; Telegram ignores it from users. An edit
 replaces the keyboard, and an edit without one drops it. Callback buttons
@@ -404,6 +418,8 @@ horizon are pruned by a River periodic job; clients past the horizon get
 - Channels have no admin promotion, bans, invite links, photos, views or
   discussion groups yet. A forwarded channel post names the admin who wrote
   it rather than the channel.
+- Comments need membership of the discussion group, and the comment count
+  of a post is not pushed: clients see it when they fetch the post.
 - Forum topics have no icons (emoji), pinning, hiding or deletion
   (`messages.deleteTopicHistory`) yet, and topic changes are not logged for
   `updates.getChannelDifference` beyond their service messages.

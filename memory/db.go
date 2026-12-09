@@ -77,7 +77,9 @@ type memMessage struct {
 	channel      int64
 	channelMsgID int64
 	pinned       bool  // pinned in a channel
-	topic        int64 // forum topic, 0 for General
+	topic        int64 // forum topic or reply thread, 0 for none
+	// fwdChannel and fwdPost mark the copy of a post in a discussion group.
+	fwdChannel, fwdPost int64
 	// holders are the users with a copy of the message.
 	holders     []int64
 	action      []byte // service message action, TL-encoded

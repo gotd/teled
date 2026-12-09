@@ -40,6 +40,9 @@ func (h *Handler) register(d *tg.ServerDispatcher) {
 	d.OnMessagesEditForumTopic(h.messagesEditForumTopic)
 	d.OnMessagesGetReplies(h.messagesGetReplies)
 	d.OnMessagesReadDiscussion(h.messagesReadDiscussion)
+	d.OnMessagesGetDiscussionMessage(h.messagesGetDiscussionMessage)
+	d.OnChannelsSetDiscussionGroup(h.channelsSetDiscussionGroup)
+	d.OnChannelsGetGroupsForDiscussion(h.channelsGetGroupsForDiscussion)
 
 	// Basic groups.
 	d.OnMessagesCreateChat(h.messagesCreateChat)
