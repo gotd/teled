@@ -15,13 +15,13 @@ import (
 	"github.com/gotd/teled"
 )
 
-const channelColumns = `c.id, c.access_hash, c.title, c.about, COALESCE(c.username, ''), c.megagroup, c.creator_id,
+const channelColumns = `c.id, c.access_hash, c.title, c.about, COALESCE(c.username, ''), c.megagroup, c.forum, c.creator_id,
        c.date, c.pts, c.top_message_id, (SELECT count(*) FROM channel_members x WHERE x.channel_id = c.id)`
 
 func scanChannel(row pgx.Row) (teled.Channel, error) {
 	var c teled.Channel
 
-	err := row.Scan(&c.ID, &c.AccessHash, &c.Title, &c.About, &c.Username, &c.Megagroup, &c.CreatorID,
+	err := row.Scan(&c.ID, &c.AccessHash, &c.Title, &c.About, &c.Username, &c.Megagroup, &c.Forum, &c.CreatorID,
 		&c.Date, &c.Pts, &c.TopMessageID, &c.Members)
 
 	return c, err
@@ -230,7 +230,7 @@ func (db *DB) ChannelDialogs(ctx context.Context, userID int64) ([]teled.Channel
 SELECT `+channelColumns+`, mb.user_id, mb.inviter_id, mb.role, mb.date, mb.read_inbox_max_id, mb.read_outbox_max_id,
        COALESCE(top.channel_msg_id, 0), COALESCE(top.date, c.date),
        (SELECT count(*) FROM messages u WHERE u.peer_channel_id = c.id AND NOT u.deleted
-          AND u.channel_msg_id > mb.read_inbox_max_id AND u.from_user_id <> $1)
+          AND u.from_user_id <> $1 AND u.channel_msg_id > `+readInbox("u", "mb")+`)
 FROM channel_members mb
 JOIN channels c ON c.id = mb.channel_id
 LEFT JOIN LATERAL (SELECT t.channel_msg_id, t.date FROM messages t
@@ -249,7 +249,7 @@ ORDER BY c.id`, userID)
 			m = &d.Member
 		)
 
-		err := row.Scan(&c.ID, &c.AccessHash, &c.Title, &c.About, &c.Username, &c.Megagroup, &c.CreatorID,
+		err := row.Scan(&c.ID, &c.AccessHash, &c.Title, &c.About, &c.Username, &c.Megagroup, &c.Forum, &c.CreatorID,
 			&c.Date, &c.Pts, &c.TopMessageID, &c.Members,
 			&m.UserID, &m.InviterID, &m.Role, &m.Date, &m.ReadInboxMaxID, &m.ReadOutboxMaxID,
 			&d.TopMessageID, &d.TopDate, &d.UnreadCount)
@@ -284,8 +284,33 @@ func logChannel(ctx context.Context, tx pgx.Tx, channelID int64, typ string, glo
 	return pts, nil
 }
 
+// readInbox is the SQL for the newest message of m's topic the member mb
+// has read: of the topic, or of the whole channel.
+func readInbox(m, mb string) string {
+	return `GREATEST(` + mb + `.read_inbox_max_id, COALESCE((SELECT tr.read_inbox_max_id FROM channel_topic_reads tr
+    WHERE tr.channel_id = ` + m + `.peer_channel_id AND tr.topic_id = COALESCE(` + m + `.topic_id, 1)
+      AND tr.user_id = ` + mb + `.user_id), 0))`
+}
+
+// newTopic is a topic started by the message being sent.
+type newTopic struct {
+	title     string
+	iconColor int
+}
+
 // SendChannelMessage persists a message with the channel's next id and pts.
 func (db *DB) SendChannelMessage(ctx context.Context, out teled.ChannelOutgoing) (teled.ChannelSent, error) {
+	return db.sendChannel(ctx, out, nil)
+}
+
+// CreateTopic posts the topicCreate message and starts a topic with its id.
+func (db *DB) CreateTopic(ctx context.Context, out teled.ChannelOutgoing, title string, iconColor int) (teled.ChannelSent, error) {
+	return db.sendChannel(ctx, out, &newTopic{title: title, iconColor: iconColor})
+}
+
+// sendChannel persists a message, starting a topic with it unless topic is
+// nil.
+func (db *DB) sendChannel(ctx context.Context, out teled.ChannelOutgoing, topic *newTopic) (teled.ChannelSent, error) {
 	tx, err := db.pool.Begin(ctx)
 	if err != nil {
 		return teled.ChannelSent{}, gerrors.Wrap(err, "begin")
@@ -308,11 +333,25 @@ func (db *DB) SendChannelMessage(ctx context.Context, out teled.ChannelOutgoing)
 		return teled.ChannelSent{}, gerrors.Wrap(err, "member")
 	}
 
-	var sent teled.ChannelSent
+	var (
+		sent  teled.ChannelSent
+		forum bool
+	)
 	if err := tx.QueryRow(ctx,
-		`UPDATE channels SET top_message_id = top_message_id + 1 WHERE id = $1 RETURNING top_message_id`, out.ChannelID,
-	).Scan(&sent.ID); err != nil {
+		`UPDATE channels SET top_message_id = top_message_id + 1 WHERE id = $1 RETURNING top_message_id, forum`, out.ChannelID,
+	).Scan(&sent.ID, &forum); err != nil {
 		return teled.ChannelSent{}, gerrors.Wrap(err, "next id")
+	}
+
+	if topic != nil {
+		out.TopicID = sent.ID
+
+		if _, err := tx.Exec(ctx,
+			`INSERT INTO channel_topics (channel_id, id, title, icon_color, creator_id) VALUES ($1, $2, $3, $4, $5)`,
+			out.ChannelID, sent.ID, topic.title, topic.iconColor, out.FromID,
+		); err != nil {
+			return teled.ChannelSent{}, gerrors.Wrap(err, "insert topic")
+		}
 	}
 
 	var fwdDate *time.Time
@@ -322,20 +361,29 @@ func (db *DB) SendChannelMessage(ctx context.Context, out teled.ChannelOutgoing)
 
 	if err := tx.QueryRow(ctx, `
 INSERT INTO messages (from_user_id, peer_channel_id, channel_msg_id, text, random_id, media_file_id, entities,
-                      reply_to_global_id, fwd_from_user_id, fwd_date, reply_markup, action)
+                      reply_to_global_id, fwd_from_user_id, fwd_date, reply_markup, action, topic_id)
 VALUES ($1, $2, $3, $4, $5, $6, $7,
-        (SELECT global_id FROM messages WHERE peer_channel_id = $2 AND channel_msg_id = $8), $9, $10, $11, $12)
+        (SELECT global_id FROM messages WHERE peer_channel_id = $2 AND channel_msg_id = $8), $9, $10, $11, $12, $13)
 RETURNING global_id, date`,
 		out.FromID, out.ChannelID, sent.ID, out.Text, out.RandomID, nullable(out.MediaFileID), out.Entities,
-		out.ReplyToID, nullable(out.FwdFromUserID), fwdDate, out.ReplyMarkup, out.Action,
+		out.ReplyToID, nullable(out.FwdFromUserID), fwdDate, out.ReplyMarkup, out.Action, nullable(out.TopicID),
 	).Scan(&sent.GlobalID, &sent.Date); err != nil {
 		return teled.ChannelSent{}, gerrors.Wrap(err, "insert message")
 	}
 
-	if _, err := tx.Exec(ctx,
-		`UPDATE channel_members SET read_inbox_max_id = $3 WHERE channel_id = $1 AND user_id = $2`,
-		out.ChannelID, out.FromID, sent.ID,
-	); err != nil {
+	// Posting reads what came before: in a forum, only the topic.
+	if forum {
+		_, err = tx.Exec(ctx, `
+INSERT INTO channel_topic_reads (channel_id, topic_id, user_id, read_inbox_max_id)
+SELECT channel_id, id, $3, $4 FROM channel_topics WHERE channel_id = $1 AND id = $2
+ON CONFLICT (channel_id, topic_id, user_id) DO UPDATE SET read_inbox_max_id = excluded.read_inbox_max_id`,
+			out.ChannelID, topicKey(out.TopicID), out.FromID, sent.ID)
+	} else {
+		_, err = tx.Exec(ctx, `UPDATE channel_members SET read_inbox_max_id = $3 WHERE channel_id = $1 AND user_id = $2`,
+			out.ChannelID, out.FromID, sent.ID)
+	}
+
+	if err != nil {
 		return teled.ChannelSent{}, gerrors.Wrap(err, "read own")
 	}
 
@@ -357,6 +405,7 @@ const channelSelect = `
 SELECT m.channel_msg_id, m.from_user_id = $1, m.global_id, m.from_user_id, m.text, m.date, m.edit_date, m.random_id,
        -1000000000000 - m.peer_channel_id,
        m.entities, rr.channel_msg_id, m.fwd_from_user_id, m.fwd_date, m.pinned, m.reply_markup, m.action,
+       COALESCE(m.topic_id, 0),
        (SELECT jsonb_agg(jsonb_build_object(
                    'user_id', x.user_id, 'emoji', x.reaction, 'my', x.user_id = $1,
                    'date', floor(extract(epoch FROM x.date))::bigint)
@@ -409,16 +458,20 @@ func limitClause(limit int) string {
 	return " LIMIT " + strconv.Itoa(limit)
 }
 
+// inTopic keeps the messages of the topic $4, any topic for 0.
+const inTopic = ` AND ($4 = 0 OR COALESCE(m.topic_id, 1) = $4)`
+
 // ChannelHistory returns messages newest first, older than offsetID.
-func (db *DB) ChannelHistory(ctx context.Context, self, channelID, offsetID int64, limit int) ([]teled.Message, error) {
+func (db *DB) ChannelHistory(ctx context.Context, self, channelID, topicID, offsetID int64, limit int) ([]teled.Message, error) {
 	return db.channelQuery(ctx, channelID,
-		`AND ($3 <= 0 OR m.channel_msg_id < $3) ORDER BY m.channel_msg_id DESC`+limitClause(limit), self, channelID, offsetID)
+		`AND ($3 <= 0 OR m.channel_msg_id < $3)`+inTopic+` ORDER BY m.channel_msg_id DESC`+limitClause(limit),
+		self, channelID, offsetID, topicID)
 }
 
 // ChannelHistoryAfter returns messages newer than minID, oldest first.
-func (db *DB) ChannelHistoryAfter(ctx context.Context, self, channelID, minID int64, limit int) ([]teled.Message, error) {
+func (db *DB) ChannelHistoryAfter(ctx context.Context, self, channelID, topicID, minID int64, limit int) ([]teled.Message, error) {
 	return db.channelQuery(ctx, channelID,
-		`AND m.channel_msg_id > $3 ORDER BY m.channel_msg_id`+limitClause(limit), self, channelID, minID)
+		`AND m.channel_msg_id > $3`+inTopic+` ORDER BY m.channel_msg_id`+limitClause(limit), self, channelID, minID, topicID)
 }
 
 // SearchChannel returns messages whose text matches query.

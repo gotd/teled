@@ -32,6 +32,15 @@ func (h *Handler) register(d *tg.ServerDispatcher) {
 	d.OnMessagesGetBotCallbackAnswer(h.messagesGetBotCallbackAnswer)
 	d.OnMessagesSetBotCallbackAnswer(h.messagesSetBotCallbackAnswer)
 
+	// Forum topics.
+	d.OnChannelsToggleForum(h.channelsToggleForum)
+	d.OnMessagesCreateForumTopic(h.messagesCreateForumTopic)
+	d.OnMessagesGetForumTopics(h.messagesGetForumTopics)
+	d.OnMessagesGetForumTopicsByID(h.messagesGetForumTopicsByID)
+	d.OnMessagesEditForumTopic(h.messagesEditForumTopic)
+	d.OnMessagesGetReplies(h.messagesGetReplies)
+	d.OnMessagesReadDiscussion(h.messagesReadDiscussion)
+
 	// Basic groups.
 	d.OnMessagesCreateChat(h.messagesCreateChat)
 	d.OnMessagesGetChats(h.messagesGetChats)

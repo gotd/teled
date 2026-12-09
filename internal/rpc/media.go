@@ -117,6 +117,7 @@ func (h *Handler) messagesSendMedia(ctx context.Context, req *tg.MessagesSendMed
 		return h.sendChannel(ctx, caller, teled.ChannelOutgoing{
 			ChannelID: peer.channel.ID, FromID: caller.ID, Text: req.Message, Entities: entities,
 			RandomID: req.RandomID, MediaFileID: file.ID, ReplyToID: replyToID(req.ReplyTo), ReplyMarkup: markup,
+			TopicID: replyTop(req.ReplyTo),
 		})
 	}
 

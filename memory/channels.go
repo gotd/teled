@@ -17,6 +17,57 @@ type memChannel struct {
 	order   []int64         // members by join date
 	msgs    map[int64]int64 // message id -> global id
 	log     []teled.UpdateLogEntry
+	topics  map[int64]*memTopic // forum topics by id
+}
+
+// memTopic is a forum topic with its members' read state.
+type memTopic struct {
+	t     teled.Topic
+	reads map[int64]*memTopicRead // user id -> read state
+}
+
+// memTopicRead is a member's read state of a topic.
+type memTopicRead struct {
+	inbox, outbox int64
+}
+
+// topicKey is the topic of a message: General when it has none.
+func topicKey(topic int64) int64 {
+	if topic == 0 {
+		return teled.GeneralTopicID
+	}
+
+	return topic
+}
+
+// read returns userID's read state of a topic, creating it.
+func (t *memTopic) read(userID int64) *memTopicRead {
+	r, ok := t.reads[userID]
+	if !ok {
+		r = &memTopicRead{}
+		t.reads[userID] = r
+	}
+
+	return r
+}
+
+// readInbox is the newest message of topic userID has read: of the topic,
+// or of the whole channel.
+func (ch *memChannel) readInbox(userID, topic int64) int64 {
+	m, ok := ch.members[userID]
+	if !ok {
+		return 0
+	}
+
+	read := m.ReadInboxMaxID
+
+	if t, ok := ch.topics[topicKey(topic)]; ok {
+		if r, ok := t.reads[userID]; ok {
+			read = max(read, r.inbox)
+		}
+	}
+
+	return read
 }
 
 func (ch *memChannel) snapshot() teled.Channel {
@@ -51,6 +102,7 @@ func (d *DB) CreateChannel(_ context.Context, creatorID int64, title, about stri
 		},
 		members: map[int64]*teled.ChannelMember{},
 		msgs:    map[int64]int64{},
+		topics:  map[int64]*memTopic{},
 	}
 	ch.members[creatorID] = &teled.ChannelMember{UserID: creatorID, InviterID: creatorID, Role: teled.RoleCreator, Date: now}
 	ch.order = []int64{creatorID}
@@ -241,7 +293,7 @@ func (d *DB) ChannelDialogs(_ context.Context, userID int64) ([]teled.ChannelDia
 				dl.TopMessageID, dl.TopDate = id, msg.date
 			}
 
-			if id > m.ReadInboxMaxID && msg.from != userID {
+			if msg.from != userID && id > ch.readInbox(userID, msg.topic) {
 				dl.UnreadCount++
 			}
 		}
@@ -259,6 +311,11 @@ func (d *DB) SendChannelMessage(_ context.Context, out teled.ChannelOutgoing) (t
 	d.mu.Lock()
 	defer d.mu.Unlock()
 
+	return d.sendChannel(out, nil)
+}
+
+// sendChannel persists a message; before runs on it first, under the lock.
+func (d *DB) sendChannel(out teled.ChannelOutgoing, before func(ch *memChannel, m *memMessage)) (teled.ChannelSent, error) {
 	ch, ok := d.channels[out.ChannelID]
 	if !ok {
 		return teled.ChannelSent{}, teled.ErrChannelID
@@ -277,16 +334,26 @@ func (d *DB) SendChannelMessage(_ context.Context, out teled.ChannelOutgoing) (t
 		globalID: d.msgSeq, from: out.FromID, channel: ch.c.ID, channelMsgID: ch.c.TopMessageID,
 		action: out.Action, text: out.Text, date: now, randomID: out.RandomID,
 		mediaFileID: out.MediaFileID, entities: out.Entities, fwdFrom: out.FwdFromUserID,
-		fwdDate: out.FwdDate, replyMarkup: out.ReplyMarkup,
+		fwdDate: out.FwdDate, replyMarkup: out.ReplyMarkup, topic: out.TopicID,
 	}
 
 	if gid, ok := ch.msgs[out.ReplyToID]; ok {
 		m.replyTo = gid
 	}
 
+	if before != nil {
+		before(ch, m)
+	}
+
 	d.messages[m.globalID] = m
 	ch.msgs[m.channelMsgID] = m.globalID
-	sender.ReadInboxMaxID = m.channelMsgID
+
+	// Posting reads what came before: in a forum, only the topic.
+	if t, ok := ch.topics[topicKey(m.topic)]; ok && ch.c.Forum {
+		t.read(out.FromID).inbox = m.channelMsgID
+	} else {
+		sender.ReadInboxMaxID = m.channelMsgID
+	}
 
 	gid := m.globalID
 	ch.c.Pts++
@@ -304,6 +371,7 @@ func (d *DB) channelMessage(self int64, ch *memChannel, m *memMessage) teled.Mes
 	msg.Peer = teled.ChannelPeer(ch.c.ID)
 	msg.Pinned = m.pinned
 	msg.Post = !ch.c.Megagroup
+	msg.TopicID = m.topic
 	msg.ReplyToLocalID = 0
 
 	if r, ok := d.messages[m.replyTo]; ok && m.replyTo != 0 {
@@ -350,16 +418,23 @@ func (d *DB) channelMessages(self, channelID int64, limit int, keep func(id int6
 	return out, nil
 }
 
+// inTopic reports whether a message is in topicID, any topic for 0.
+func inTopic(m *memMessage, topicID int64) bool {
+	return topicID == 0 || topicKey(m.topic) == topicID
+}
+
 // ChannelHistory returns messages newest first, older than offsetID.
-func (d *DB) ChannelHistory(_ context.Context, self, channelID, offsetID int64, limit int) ([]teled.Message, error) {
-	return d.channelMessages(self, channelID, limit, func(id int64, _ *memMessage) bool {
-		return offsetID <= 0 || id < offsetID
+func (d *DB) ChannelHistory(_ context.Context, self, channelID, topicID, offsetID int64, limit int) ([]teled.Message, error) {
+	return d.channelMessages(self, channelID, limit, func(id int64, m *memMessage) bool {
+		return (offsetID <= 0 || id < offsetID) && inTopic(m, topicID)
 	})
 }
 
 // ChannelHistoryAfter returns messages newer than minID, oldest first.
-func (d *DB) ChannelHistoryAfter(_ context.Context, self, channelID, minID int64, limit int) ([]teled.Message, error) {
-	msgs, err := d.channelMessages(self, channelID, 0, func(id int64, _ *memMessage) bool { return id > minID })
+func (d *DB) ChannelHistoryAfter(_ context.Context, self, channelID, topicID, minID int64, limit int) ([]teled.Message, error) {
+	msgs, err := d.channelMessages(self, channelID, 0, func(id int64, m *memMessage) bool {
+		return id > minID && inTopic(m, topicID)
+	})
 	if err != nil {
 		return nil, err
 	}
@@ -575,4 +650,189 @@ func (d *DB) ChannelDifference(_ context.Context, channelID int64, sincePts, lim
 	}
 
 	return out, ch.c.Pts, nil
+}
+
+// SetForum turns a supergroup into a forum or back.
+func (d *DB) SetForum(_ context.Context, channelID int64, forum bool) (teled.Channel, error) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+
+	ch, ok := d.channels[channelID]
+	if !ok {
+		return teled.Channel{}, teled.ErrChannelID
+	}
+
+	ch.c.Forum = forum
+
+	if _, ok := ch.topics[teled.GeneralTopicID]; forum && !ok {
+		ch.topics[teled.GeneralTopicID] = &memTopic{
+			t: teled.Topic{
+				ID: teled.GeneralTopicID, Title: "General", CreatorID: ch.c.CreatorID, Date: time.Now(),
+			},
+			reads: map[int64]*memTopicRead{},
+		}
+	}
+
+	return ch.snapshot(), nil
+}
+
+// CreateTopic posts the topicCreate message and starts a topic with its id.
+func (d *DB) CreateTopic(_ context.Context, out teled.ChannelOutgoing, title string, iconColor int) (teled.ChannelSent, error) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+
+	return d.sendChannel(out, func(ch *memChannel, m *memMessage) {
+		m.topic = m.channelMsgID
+		ch.topics[m.topic] = &memTopic{
+			t: teled.Topic{
+				ID: m.topic, Title: title, IconColor: iconColor, CreatorID: out.FromID, Date: m.date,
+			},
+			reads: map[int64]*memTopicRead{},
+		}
+	})
+}
+
+// EditTopic changes the title of a topic or closes it.
+func (d *DB) EditTopic(_ context.Context, channelID, topicID int64, title *string, closed *bool) error {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+
+	ch, ok := d.channels[channelID]
+	if !ok {
+		return teled.ErrChannelID
+	}
+
+	t, ok := ch.topics[topicID]
+	if !ok {
+		return teled.ErrTopicID
+	}
+
+	if title != nil {
+		t.t.Title = *title
+	}
+
+	if closed != nil {
+		t.t.Closed = *closed
+	}
+
+	return nil
+}
+
+// Topics returns the topics of a forum, those with the newest message first.
+func (d *DB) Topics(_ context.Context, self, channelID int64) ([]teled.Topic, error) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+
+	ch, ok := d.channels[channelID]
+	if !ok {
+		return nil, teled.ErrChannelID
+	}
+
+	byID := map[int64]*teled.Topic{}
+
+	var out []*teled.Topic
+
+	for id, t := range ch.topics {
+		v := t.t
+		v.TopDate = v.Date
+		v.ReadInboxMaxID = ch.readInbox(self, id)
+
+		if r, ok := t.reads[self]; ok {
+			v.ReadOutboxMaxID = r.outbox
+		}
+
+		byID[id] = &v
+		out = append(out, &v)
+	}
+
+	for id, gid := range ch.msgs {
+		m := d.messages[gid]
+		t, ok := byID[topicKey(m.topic)]
+
+		if m.deleted || !ok {
+			continue
+		}
+
+		if id > t.TopMessageID {
+			t.TopMessageID, t.TopDate = id, m.date
+		}
+
+		if m.from != self && id > t.ReadInboxMaxID {
+			t.UnreadCount++
+		}
+	}
+
+	sort.Slice(out, func(i, j int) bool {
+		if out[i].TopMessageID != out[j].TopMessageID {
+			return out[i].TopMessageID > out[j].TopMessageID
+		}
+
+		return out[i].ID > out[j].ID
+	})
+
+	res := make([]teled.Topic, len(out))
+	for i, t := range out {
+		res[i] = *t
+	}
+
+	return res, nil
+}
+
+// ReadTopic marks a topic read by a member up to maxID.
+func (d *DB) ReadTopic(_ context.Context, channelID, topicID, userID, maxID int64) (teled.ChannelRead, error) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+
+	ch, ok := d.channels[channelID]
+	if !ok {
+		return teled.ChannelRead{}, teled.ErrChannelID
+	}
+
+	if _, ok := ch.members[userID]; !ok {
+		return teled.ChannelRead{}, teled.ErrNotMember
+	}
+
+	t, ok := ch.topics[topicID]
+	if !ok {
+		return teled.ChannelRead{}, teled.ErrTopicID
+	}
+
+	maxID = min(maxID, ch.c.TopMessageID)
+	prev := ch.readInbox(userID, topicID)
+	res := teled.ChannelRead{MaxID: max(prev, maxID)}
+	senders := map[int64]int64{}
+
+	for id, gid := range ch.msgs {
+		m := d.messages[gid]
+		if m.deleted || m.from == userID || topicKey(m.topic) != topicID {
+			continue
+		}
+
+		switch {
+		case id > prev && id <= maxID:
+			senders[m.from] = max(senders[m.from], id)
+		case id > res.MaxID:
+			res.UnreadCount++
+		}
+	}
+
+	t.read(userID).inbox = res.MaxID
+
+	for from, id := range senders {
+		if _, ok := ch.members[from]; !ok {
+			continue
+		}
+
+		r := t.read(from)
+		if id <= r.outbox {
+			continue
+		}
+
+		r.outbox = id
+		res.Receipts = append(res.Receipts, teled.Receipt{UserID: from, MaxID: id})
+	}
+
+	sort.Slice(res.Receipts, func(i, j int) bool { return res.Receipts[i].UserID < res.Receipts[j].UserID })
+
+	return res, nil
 }

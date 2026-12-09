@@ -76,7 +76,8 @@ type memMessage struct {
 	// per-account copies.
 	channel      int64
 	channelMsgID int64
-	pinned       bool // pinned in a channel
+	pinned       bool  // pinned in a channel
+	topic        int64 // forum topic, 0 for General
 	// holders are the users with a copy of the message.
 	holders     []int64
 	action      []byte // service message action, TL-encoded

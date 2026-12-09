@@ -56,6 +56,7 @@ func tgChannel(c teled.Channel, m teled.ChannelMember, member bool) tg.ChatClass
 		Creator:           member && m.Role == teled.RoleCreator,
 		ParticipantsCount: c.Members,
 		Username:          c.Username,
+		Forum:             c.Forum,
 	}
 
 	if member && m.Role != teled.RoleMember {
@@ -165,8 +166,27 @@ func (h *Handler) channelMessage(ctx context.Context, userID, channelID, id int6
 
 // sendChannel posts a message to a channel, delivers it to the members and
 // returns the sender's updates.
+// out.TopicID is the forum topic asked for (top_msg_id), 0 to take the
+// topic of the message replied to.
 func (h *Handler) sendChannel(ctx context.Context, caller teled.User, out teled.ChannelOutgoing) (*tg.Updates, error) {
-	sent, err := h.db.SendChannelMessage(ctx, out)
+	topic, err := h.sendTopic(ctx, caller, out)
+	if err != nil {
+		return nil, err
+	}
+
+	out.TopicID = topic
+
+	return h.deliverChannel(ctx, caller, out, func() (teled.ChannelSent, error) {
+		return h.db.SendChannelMessage(ctx, out)
+	})
+}
+
+// deliverChannel persists a channel message with persist, delivers it to the
+// members and returns the sender's updates.
+func (h *Handler) deliverChannel(
+	ctx context.Context, caller teled.User, out teled.ChannelOutgoing, persist func() (teled.ChannelSent, error),
+) (*tg.Updates, error) {
+	sent, err := persist()
 	if err != nil {
 		if errors.Is(err, teled.ErrNotMember) {
 			return nil, tgerr.New(403, "CHAT_WRITE_FORBIDDEN")
