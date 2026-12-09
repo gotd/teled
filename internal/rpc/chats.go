@@ -189,6 +189,10 @@ func messageOf(m teled.Message) tg.MessageClass {
 			s.FromID = &tg.PeerUser{UserID: m.FromUserID}
 		}
 
+		if reply := replyHeader(m); reply != nil {
+			s.ReplyTo = reply
+		}
+
 		s.SetFlags()
 
 		return s

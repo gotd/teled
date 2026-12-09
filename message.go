@@ -29,6 +29,9 @@ type Message struct {
 	Pinned bool // pinned by (or for) the viewer
 	// Post is a post of a broadcast channel.
 	Post bool
+	// TopicID is the forum topic of a channel message, 0 for General or
+	// outside a forum. A topic's topicCreate message is in the topic itself.
+	TopicID int64
 	// Action is the TL-encoded MessageAction of a service message, nil for
 	// a regular one.
 	Action []byte

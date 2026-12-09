@@ -76,7 +76,7 @@ func (h *Handler) messagesForwardMessages(ctx context.Context, req *tg.MessagesF
 			u, err := h.sendChannel(ctx, caller, teled.ChannelOutgoing{
 				ChannelID: to.channel.ID, FromID: caller.ID, Text: out.Text, Entities: out.Entities,
 				RandomID: out.RandomID, MediaFileID: out.MediaFileID,
-				FwdFromUserID: out.FwdFromUserID, FwdDate: out.FwdDate,
+				FwdFromUserID: out.FwdFromUserID, FwdDate: out.FwdDate, TopicID: int64(req.TopMsgID),
 			})
 			if err != nil {
 				return nil, err

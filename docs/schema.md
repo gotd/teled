@@ -168,6 +168,7 @@ channel with a `username` is public: anyone may read and join it.
 | about          | TEXT        | NOT NULL DEFAULT ''                           |
 | username       | TEXT        | unique case-insensitively; NULL: private      |
 | megagroup      | BOOLEAN     | NOT NULL                                      |
+| forum          | BOOLEAN     | NOT NULL DEFAULT FALSE (split into topics)    |
 | creator_id     | BIGINT      | NOT NULL, FK → users(id)                      |
 | date           | TIMESTAMPTZ | NOT NULL DEFAULT now()                        |
 | pts            | INT         | NOT NULL DEFAULT 0                            |
@@ -189,6 +190,42 @@ their posts are signed by the channel.
 | date               | TIMESTAMPTZ | NOT NULL DEFAULT clock_timestamp()                |
 | read_inbox_max_id  | BIGINT      | NOT NULL DEFAULT 0                                |
 | read_outbox_max_id | BIGINT      | NOT NULL DEFAULT 0 (own messages read by others)  |
+
+## channel_topics
+
+The topics of a forum: a supergroup turned into one by
+`channels.toggleForum`, which also creates the General topic (id 1). A topic
+starts with its `topicCreate` service message, and the topic's id is that
+message's id. A message goes to the topic named by `top_msg_id`, or to the
+topic of the message it replies to, or to General; `messages.getReplies`
+lists a topic's messages. Members post to an open topic; a closed one takes
+messages from admins and its creator, who also rename and close it.
+
+| Column     | Type        | Constraints                                       |
+|------------|-------------|---------------------------------------------------|
+| channel_id | BIGINT      | NOT NULL, PK, FK → channels(id) ON DELETE CASCADE |
+| id         | BIGINT      | NOT NULL, PK (the topicCreate message id)         |
+| title      | TEXT        | NOT NULL                                          |
+| icon_color | INT         | NOT NULL DEFAULT 0                                |
+| creator_id | BIGINT      | NOT NULL                                          |
+| date       | TIMESTAMPTZ | NOT NULL DEFAULT clock_timestamp()                |
+| closed     | BOOLEAN     | NOT NULL DEFAULT FALSE                            |
+
+## channel_topic_reads
+
+A member's read state of a topic, set by `messages.readDiscussion` and by
+posting to the topic. A member has read a message of a topic when its id is at
+most the greater of the topic's and the channel's `read_inbox_max_id`, so
+`channels.readHistory` reads every topic. A forum dialog's unread count is the
+sum over its topics.
+
+| Column             | Type   | Constraints                                                     |
+|--------------------|--------|-----------------------------------------------------------------|
+| channel_id         | BIGINT | NOT NULL, PK                                                    |
+| topic_id           | BIGINT | NOT NULL, PK, FK (channel_id, topic_id) → channel_topics        |
+| user_id            | BIGINT | NOT NULL, PK, FK → users(id) ON DELETE CASCADE                  |
+| read_inbox_max_id  | BIGINT | NOT NULL DEFAULT 0                                              |
+| read_outbox_max_id | BIGINT | NOT NULL DEFAULT 0 (own messages of the topic read by others)   |
 
 ## channel_updates_log
 
@@ -248,6 +285,7 @@ Exactly one of `peer_user_id`, `peer_chat_id` and `peer_channel_id` is set.
 | peer_channel_id    | BIGINT      | FK → channels(id); NULL outside channels     |
 | channel_msg_id     | BIGINT      | id in the channel, unique per channel        |
 | pinned             | BOOLEAN     | pinned in the channel                        |
+| topic_id           | BIGINT      | forum topic; NULL: General or not a forum    |
 
 Only bots attach `reply_markup`; Telegram ignores it from users. An edit
 replaces the keyboard, and an edit without one drops it. Callback buttons
@@ -366,5 +404,8 @@ horizon are pruned by a River periodic job; clients past the horizon get
 - Channels have no admin promotion, bans, invite links, photos, views or
   discussion groups yet. A forwarded channel post names the admin who wrote
   it rather than the channel.
+- Forum topics have no icons (emoji), pinning, hiding or deletion
+  (`messages.deleteTopicHistory`) yet, and topic changes are not logged for
+  `updates.getChannelDifference` beyond their service messages.
 - A delete removes the canonical message, so in a group it is gone for every
   member, whoever deleted it.

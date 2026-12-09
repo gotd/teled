@@ -11,6 +11,13 @@ var ErrChannelID = errors.New("channel id invalid")
 // ErrNotMember indicates a user who is not a member of a channel.
 var ErrNotMember = errors.New("not a member")
 
+// ErrTopicID indicates a forum topic that does not exist.
+var ErrTopicID = errors.New("topic id invalid")
+
+// GeneralTopicID is the id of a forum's General topic, which holds the
+// messages sent to no other topic.
+const GeneralTopicID = 1
+
 // Channel roles.
 const (
 	RoleMember  = "member"
@@ -29,9 +36,11 @@ type Channel struct {
 	About      string
 	Username   string // empty for a private channel
 	Megagroup  bool
-	CreatorID  int64
-	Date       time.Time
-	Pts        int
+	// Forum is a supergroup whose messages are split into topics.
+	Forum     bool
+	CreatorID int64
+	Date      time.Time
+	Pts       int
 	// TopMessageID is the newest message id, deleted ones included.
 	TopMessageID int64
 	Members      int
@@ -75,6 +84,9 @@ type ChannelOutgoing struct {
 	RandomID    int64
 	MediaFileID int64
 	ReplyToID   int64 // channel message id, 0 when not a reply
+	// TopicID is the forum topic the message goes to, 0 for General or for
+	// a channel that is not a forum.
+	TopicID     int64
 	ReplyMarkup []byte
 	Action      []byte
 
@@ -104,4 +116,24 @@ type ChannelChange struct {
 	Pts      int
 	PtsCount int
 	IDs      []int64 // the messages changed
+}
+
+// Topic is a forum topic. Its id is the id of the topicCreate service
+// message that started it; the General topic has GeneralTopicID.
+type Topic struct {
+	ID        int64
+	Title     string
+	IconColor int
+	CreatorID int64
+	Date      time.Time
+	Closed    bool
+	// TopMessageID is the newest message of the topic not deleted, sent at
+	// TopDate.
+	TopMessageID int64
+	TopDate      time.Time
+	// ReadInboxMaxID, ReadOutboxMaxID and UnreadCount are the viewer's read
+	// state of the topic.
+	ReadInboxMaxID  int64
+	ReadOutboxMaxID int64
+	UnreadCount     int
 }

@@ -51,6 +51,7 @@ func (h *Handler) messagesSendMessage(ctx context.Context, req *tg.MessagesSendM
 		return h.sendChannel(ctx, caller, teled.ChannelOutgoing{
 			ChannelID: peer.channel.ID, FromID: caller.ID, Text: req.Message, Entities: entities,
 			RandomID: req.RandomID, ReplyToID: replyToID(req.ReplyTo), ReplyMarkup: markup,
+			TopicID: replyTop(req.ReplyTo),
 		})
 	}
 
@@ -102,6 +103,15 @@ func (h *Handler) sentUpdates(ctx context.Context, self int64, sent teled.SentMe
 	}
 
 	return u, nil
+}
+
+// replyTop returns the forum topic a message is sent to, 0 when not given.
+func replyTop(r tg.InputReplyToClass) int64 {
+	if r, ok := r.(*tg.InputReplyToMessage); ok {
+		return int64(r.TopMsgID)
+	}
+
+	return 0
 }
 
 // replyToID returns the id of the message replied to, 0 when not a reply.
@@ -190,7 +200,7 @@ func (h *Handler) messagesGetHistory(ctx context.Context, req *tg.MessagesGetHis
 		limit = historyDefaultLimit
 	}
 
-	msgs, err := h.history(ctx, caller.ID, peer.key, req.OffsetID, req.AddOffset, limit)
+	msgs, err := h.history(ctx, caller.ID, peer.key, 0, req.OffsetID, req.AddOffset, limit)
 	if err != nil {
 		return nil, h.internal(ctx, "get history", err)
 	}
@@ -226,19 +236,20 @@ func (h *Handler) messagesOf(ctx context.Context, self, peer int64, msgs []teled
 	return &tg.MessagesMessages{Messages: out, Users: users, Chats: chats}, nil
 }
 
-// older returns messages older than offsetID, newest first.
-func (h *Handler) older(ctx context.Context, self, peer, offsetID int64, limit int) ([]teled.Message, error) {
+// older returns messages older than offsetID, newest first; a topic other
+// than 0 keeps the messages of that forum topic.
+func (h *Handler) older(ctx context.Context, self, peer, topic, offsetID int64, limit int) ([]teled.Message, error) {
 	if channelID, ok := teled.PeerChannel(peer); ok {
-		return h.db.ChannelHistory(ctx, self, channelID, offsetID, limit)
+		return h.db.ChannelHistory(ctx, self, channelID, topic, offsetID, limit)
 	}
 
 	return h.db.GetHistory(ctx, self, peer, offsetID, limit)
 }
 
-// newer returns messages newer than minID, oldest first.
-func (h *Handler) newer(ctx context.Context, self, peer, minID int64, limit int) ([]teled.Message, error) {
+// newer returns messages newer than minID, oldest first; topic as in older.
+func (h *Handler) newer(ctx context.Context, self, peer, topic, minID int64, limit int) ([]teled.Message, error) {
 	if channelID, ok := teled.PeerChannel(peer); ok {
-		return h.db.ChannelHistoryAfter(ctx, self, channelID, minID, limit)
+		return h.db.ChannelHistoryAfter(ctx, self, channelID, topic, minID, limit)
 	}
 
 	return h.db.GetHistoryAfter(ctx, self, peer, minID, limit)
@@ -248,9 +259,9 @@ func (h *Handler) newer(ctx context.Context, self, peer, minID int64, limit int)
 // pages it: from the first message older than offsetID (the newest when 0),
 // shifted by addOffset. A negative addOffset takes that many messages newer
 // than the offset, which is how clients load forward and around a message.
-func (h *Handler) history(ctx context.Context, self, peer int64, offsetID, addOffset, limit int) ([]teled.Message, error) {
+func (h *Handler) history(ctx context.Context, self, peer, topic int64, offsetID, addOffset, limit int) ([]teled.Message, error) {
 	if addOffset >= 0 {
-		msgs, err := h.older(ctx, self, peer, int64(offsetID), limit+addOffset)
+		msgs, err := h.older(ctx, self, peer, topic, int64(offsetID), limit+addOffset)
 		if err != nil {
 			return nil, err
 		}
@@ -267,7 +278,7 @@ func (h *Handler) history(ctx context.Context, self, peer int64, offsetID, addOf
 	var out []teled.Message
 
 	if offsetID > 0 {
-		after, err := h.newer(ctx, self, peer, int64(offsetID)-1, newer)
+		after, err := h.newer(ctx, self, peer, topic, int64(offsetID)-1, newer)
 		if err != nil {
 			return nil, err
 		}
@@ -277,7 +288,7 @@ func (h *Handler) history(ctx context.Context, self, peer int64, offsetID, addOf
 	}
 
 	if rest := limit - newer; rest > 0 {
-		older, err := h.older(ctx, self, peer, int64(offsetID), rest)
+		older, err := h.older(ctx, self, peer, topic, int64(offsetID), rest)
 		if err != nil {
 			return nil, err
 		}

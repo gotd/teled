@@ -134,6 +134,33 @@ func (h *Handler) resolvePeerUser(ctx context.Context, caller teled.User, peer t
 	}
 }
 
+// replyHeader is the reply header of a message: the message it replies to
+// and, in a forum, its topic; nil for neither.
+func replyHeader(m teled.Message) *tg.MessageReplyHeader {
+	topic := m.TopicID
+	if topic == m.LocalID {
+		topic = 0 // the topicCreate message starts the topic
+	}
+
+	if m.ReplyToLocalID == 0 && topic == 0 {
+		return nil
+	}
+
+	r := &tg.MessageReplyHeader{ReplyToMsgID: int(m.ReplyToLocalID), ForumTopic: topic != 0}
+
+	switch {
+	case topic == 0:
+	case m.ReplyToLocalID == 0 || m.ReplyToLocalID == topic:
+		r.ReplyToMsgID = int(topic)
+	default:
+		r.ReplyToTopID = int(topic)
+	}
+
+	r.SetFlags()
+
+	return r
+}
+
 // dmMessage builds a viewer-relative tg.Message for a DM.
 func dmMessage(m teled.Message) *tg.Message {
 	msg := &tg.Message{
@@ -158,9 +185,7 @@ func dmMessage(m teled.Message) *tg.Message {
 		msg.Media = photoMedia(*m.Media)
 	}
 
-	if m.ReplyToLocalID != 0 {
-		reply := &tg.MessageReplyHeader{ReplyToMsgID: int(m.ReplyToLocalID)}
-		reply.SetFlags()
+	if reply := replyHeader(m); reply != nil {
 		msg.ReplyTo = reply
 	}
 

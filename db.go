@@ -274,11 +274,12 @@ type DB interface {
 	// pts, and marks it read for the sender.
 	SendChannelMessage(ctx context.Context, msg ChannelOutgoing) (ChannelSent, error)
 	// ChannelHistory returns up to limit messages as self sees them, newest
-	// first; with offsetID > 0 only messages with a smaller id.
-	ChannelHistory(ctx context.Context, self, channelID, offsetID int64, limit int) ([]Message, error)
+	// first; with offsetID > 0 only messages with a smaller id. A topicID
+	// other than 0 keeps the messages of that forum topic.
+	ChannelHistory(ctx context.Context, self, channelID, topicID, offsetID int64, limit int) ([]Message, error)
 	// ChannelHistoryAfter returns up to limit messages with an id greater
-	// than minID, oldest first.
-	ChannelHistoryAfter(ctx context.Context, self, channelID, minID int64, limit int) ([]Message, error)
+	// than minID, oldest first; topicID as in ChannelHistory.
+	ChannelHistoryAfter(ctx context.Context, self, channelID, topicID, minID int64, limit int) ([]Message, error)
 	// SearchChannel returns messages whose text matches query, newest first.
 	SearchChannel(ctx context.Context, self, channelID int64, query string, limit int) ([]Message, error)
 	// ChannelPinned returns the pinned messages, newest first.
@@ -299,6 +300,20 @@ type DB interface {
 	SetChannelReaction(ctx context.Context, channelID, id, userID int64, emoji string) error
 	// ReadChannel marks the channel read by a member up to maxID.
 	ReadChannel(ctx context.Context, channelID, userID, maxID int64) (ChannelRead, error)
+	// SetForum turns a supergroup into a forum or back. Turning it into one
+	// creates the General topic, once.
+	SetForum(ctx context.Context, channelID int64, forum bool) (Channel, error)
+	// CreateTopic posts the topicCreate service message out and starts a
+	// topic with its id.
+	CreateTopic(ctx context.Context, out ChannelOutgoing, title string, iconColor int) (ChannelSent, error)
+	// EditTopic changes the given fields of a topic (nil leaves one as it
+	// is); ErrTopicID when there is no such topic.
+	EditTopic(ctx context.Context, channelID, topicID int64, title *string, closed *bool) error
+	// Topics returns the topics of a forum with self's read state, those
+	// with the newest message first.
+	Topics(ctx context.Context, self, channelID int64) ([]Topic, error)
+	// ReadTopic marks a topic read by a member up to maxID.
+	ReadTopic(ctx context.Context, channelID, topicID, userID, maxID int64) (ChannelRead, error)
 	// ChannelDifference returns the channel's log entries with pts greater
 	// than sincePts (up to limit) and its current pts. Message entries carry
 	// the message ids in Extra (EncodeDeleted).
