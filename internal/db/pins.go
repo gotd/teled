@@ -30,7 +30,8 @@ func (db *DB) PinMessage(ctx context.Context, self, localID int64, pinned, oneSi
 UPDATE message_refs r SET pinned = $3
 FROM messages m
 WHERE m.global_id = r.global_id AND r.user_id = $1 AND r.message_id = $2 AND NOT m.deleted
-RETURNING r.global_id, CASE WHEN m.from_user_id = $1 THEN m.peer_user_id ELSE m.from_user_id END`,
+RETURNING r.global_id, CASE WHEN m.peer_chat_id IS NOT NULL THEN -m.peer_chat_id
+    WHEN m.from_user_id = $1 THEN m.peer_user_id ELSE m.from_user_id END`,
 		self, localID, pinned,
 	).Scan(&res.GlobalID, &peer); err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
@@ -49,26 +50,35 @@ RETURNING r.global_id, CASE WHEN m.from_user_id = $1 THEN m.peer_user_id ELSE m.
 	}
 
 	if !oneSide && peer != self {
-		p := teled.PeerPinned{UserID: peer}
+		others, err := copies(ctx, tx, self, res.GlobalID)
+		if err != nil {
+			return teled.PinResult{}, err
+		}
 
-		err := tx.QueryRow(ctx,
-			`UPDATE message_refs SET pinned = $3 WHERE user_id = $1 AND global_id = $2 RETURNING message_id`,
-			peer, res.GlobalID, pinned,
-		).Scan(&p.LocalID)
+		// The others see the private chat with the caller, or the group.
+		key := self
+		if peer < 0 {
+			key = peer
+		}
 
-		switch {
-		case err == nil:
-			if p.Pts, err = allocatePts(ctx, tx, peer, 1); err != nil {
+		for _, rc := range others {
+			if _, err := tx.Exec(ctx,
+				`UPDATE message_refs SET pinned = $3 WHERE user_id = $1 AND global_id = $2`,
+				rc.UserID, res.GlobalID, pinned,
+			); err != nil {
+				return teled.PinResult{}, gerrors.Wrap(err, "pin peer")
+			}
+
+			p := teled.PeerPinned{UserID: rc.UserID, LocalID: rc.LocalID}
+			if p.Pts, err = allocatePts(ctx, tx, rc.UserID, 1); err != nil {
 				return teled.PinResult{}, gerrors.Wrap(err, "allocate peer")
 			}
 
-			if err := logUpdate(ctx, tx, peer, p.Pts, 1, updPin, nil, teled.EncodePinned(self, []int64{p.LocalID}, pinned)); err != nil {
+			if err := logUpdate(ctx, tx, rc.UserID, p.Pts, 1, updPin, nil, teled.EncodePinned(key, []int64{p.LocalID}, pinned)); err != nil {
 				return teled.PinResult{}, gerrors.Wrap(err, "log peer")
 			}
 
 			res.Peers = append(res.Peers, p)
-		case !errors.Is(err, pgx.ErrNoRows):
-			return teled.PinResult{}, gerrors.Wrap(err, "pin peer")
 		}
 	}
 

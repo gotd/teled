@@ -140,7 +140,7 @@ func dmMessage(m teled.Message) *tg.Message {
 		ID:      int(m.LocalID),
 		Out:     m.Out,
 		FromID:  &tg.PeerUser{UserID: m.FromUserID},
-		PeerID:  &tg.PeerUser{UserID: m.PeerUserID},
+		PeerID:  tgPeer(m.Peer),
 		Message: m.Text,
 		Date:    int(m.Date.Unix()),
 		Pinned:  m.Pinned,

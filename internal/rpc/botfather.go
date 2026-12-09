@@ -8,7 +8,6 @@ import (
 	"strings"
 
 	"github.com/gotd/log"
-	"github.com/gotd/td/tg"
 
 	"github.com/gotd/teled"
 )
@@ -52,19 +51,7 @@ func (h *Handler) handleBotFather(ctx context.Context, caller, botFather teled.U
 			return
 		}
 
-		incoming := dmMessage(teled.Message{
-			LocalID:    sent.RecipientLocalID,
-			FromUserID: botFather.ID,
-			PeerUserID: botFather.ID,
-			Out:        false,
-			Text:       reply,
-			Date:       sent.Date,
-		})
-		h.push(ctx, caller.ID,
-			[]tg.UserClass{h.tgUser(botFather, false), h.tgUser(caller, true)},
-			int(sent.Date.Unix()),
-			&tg.UpdateNewMessage{Message: incoming, Pts: sent.RecipientPts, PtsCount: 1},
-		)
+		h.deliver(ctx, sent)
 	}
 }
 

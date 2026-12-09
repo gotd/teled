@@ -29,6 +29,9 @@ type DB struct {
 	messages map[int64]*memMessage // global id -> canonical message
 	msgSeq   int64
 
+	chats   map[int64]*teled.Chat
+	chatSeq int64
+
 	// refs is the per-account message view: user id -> local id -> ref.
 	refs map[int64]map[int64]*memRef
 
@@ -62,9 +65,13 @@ type memUser struct {
 
 // memMessage is a canonical message shared by both participants of a DM.
 type memMessage struct {
-	globalID    int64
-	from        int64
-	peer        int64
+	globalID int64
+	from     int64
+	peer     int64 // the other user of a private chat, 0 in a group
+	chat     int64 // the group, 0 in a private chat
+	// holders are the users with a copy of the message.
+	holders     []int64
+	action      []byte // service message action, TL-encoded
 	text        string
 	date        time.Time
 	editDate    time.Time // zero when never edited
@@ -112,6 +119,7 @@ func NewDB() *DB {
 	d := &DB{
 		users:       make(map[int64]*memUser),
 		messages:    make(map[int64]*memMessage),
+		chats:       make(map[int64]*teled.Chat),
 		refs:        make(map[int64]map[int64]*memRef),
 		updates:     make(map[int64][]teled.UpdateLogEntry),
 		files:       make(map[int64]*teled.File),
@@ -601,22 +609,18 @@ func (d *DB) refByGlobal(userID, globalID int64) (*memRef, bool) {
 	return nil, false
 }
 
-// SendMessage persists a DM: the canonical message plus a per-account ref for
-// sender and recipient, each with its own local id, pts and log entry.
+// SendMessage persists a message: the canonical message plus a per-account
+// ref for the sender and every recipient, each with its own local id, pts and
+// log entry.
 func (d *DB) SendMessage(_ context.Context, out teled.Outgoing) (teled.SentMessage, error) {
 	d.mu.Lock()
 	defer d.mu.Unlock()
 
 	var sent teled.SentMessage
 
-	fromID, peerID := out.FromID, out.PeerID
-	sent.SelfChat = fromID == peerID
-
-	d.msgSeq++
+	fromID := out.FromID
 	m := &memMessage{
-		globalID:    d.msgSeq,
 		from:        fromID,
-		peer:        peerID,
 		text:        out.Text,
 		date:        time.Now(),
 		randomID:    out.RandomID,
@@ -625,12 +629,41 @@ func (d *DB) SendMessage(_ context.Context, out teled.Outgoing) (teled.SentMessa
 		fwdFrom:     out.FwdFromUserID,
 		fwdDate:     out.FwdDate,
 		replyMarkup: out.ReplyMarkup,
+		action:      out.Action,
+	}
+
+	recipients := []int64{out.PeerID}
+	if chatID, ok := teled.PeerChat(out.PeerID); ok {
+		c := d.chats[chatID]
+		if c == nil || !c.Member(fromID) {
+			return teled.SentMessage{}, teled.ErrChatID
+		}
+
+		m.chat = chatID
+		recipients = recipients[:0]
+
+		for _, mb := range c.Members {
+			if mb.UserID != fromID {
+				recipients = append(recipients, mb.UserID)
+			}
+		}
+	} else {
+		m.peer = out.PeerID
+
+		sent.SelfChat = fromID == out.PeerID
+		if sent.SelfChat {
+			recipients = nil
+		}
 	}
 
 	if r, ok := d.refs[fromID][out.ReplyToLocalID]; ok && out.ReplyToLocalID != 0 {
 		m.replyTo = r.globalID
 	}
 
+	d.msgSeq++
+	m.globalID = d.msgSeq
+
+	m.holders = append([]int64{fromID}, recipients...)
 	d.messages[m.globalID] = m
 	sent.GlobalID = m.globalID
 	sent.Date = m.date
@@ -640,25 +673,51 @@ func (d *DB) SendMessage(_ context.Context, out teled.Outgoing) (teled.SentMessa
 	gid := m.globalID
 	d.logUpdate(fromID, sent.SenderPts, 1, teled.UpdateNew, &gid, nil)
 
-	if !sent.SelfChat {
-		sent.RecipientLocalID, sent.RecipientPts = d.allocate(peerID)
-		d.putRef(peerID, &memRef{localID: sent.RecipientLocalID, globalID: m.globalID, out: false, unread: true})
-		d.logUpdate(peerID, sent.RecipientPts, 1, teled.UpdateNew, &gid, nil)
+	for _, userID := range recipients {
+		rc := teled.Recipient{UserID: userID}
+		rc.LocalID, rc.Pts = d.allocate(userID)
+		d.putRef(userID, &memRef{localID: rc.LocalID, globalID: m.globalID, out: false, unread: true})
+		d.logUpdate(userID, rc.Pts, 1, teled.UpdateNew, &gid, nil)
 
 		// An incoming message brings the chat back from the archive.
-		if d.folders[peerID][fromID] != teled.FolderMain {
-			delete(d.folders[peerID], fromID)
-			sent.RecipientFolderPts = d.allocatePts(peerID, 1)
-			d.logUpdate(peerID, sent.RecipientFolderPts, 1, teled.UpdateFolder, nil,
-				teled.EncodeFolders([]teled.FolderPeer{{PeerUserID: fromID, FolderID: teled.FolderMain}}))
+		key := other(userID, m)
+		if d.folders[userID][key] != teled.FolderMain {
+			delete(d.folders[userID], key)
+			rc.FolderPts = d.allocatePts(userID, 1)
+			d.logUpdate(userID, rc.FolderPts, 1, teled.UpdateFolder, nil,
+				teled.EncodeFolders([]teled.FolderPeer{{Peer: key, FolderID: teled.FolderMain}}))
 		}
+
+		sent.Recipients = append(sent.Recipients, rc)
 	}
 
 	return sent, nil
 }
 
-// other returns the conversation partner of self for a canonical message.
+// copies returns the refs of the other holders of a message. Caller holds mu.
+func (d *DB) copies(self int64, m *memMessage) []teled.Recipient {
+	var out []teled.Recipient
+
+	for _, userID := range m.holders {
+		if userID == self {
+			continue
+		}
+
+		if r, ok := d.refByGlobal(userID, m.globalID); ok {
+			out = append(out, teled.Recipient{UserID: userID, LocalID: r.localID})
+		}
+	}
+
+	return out
+}
+
+// other returns the peer key of the conversation of a canonical message for
+// self: the group, or the other user of a private chat.
 func other(self int64, m *memMessage) int64 {
+	if m.chat != 0 {
+		return teled.ChatPeer(m.chat)
+	}
+
 	if m.from == self {
 		return m.peer
 	}
@@ -672,7 +731,7 @@ func (d *DB) message(self int64, r *memRef, m *memMessage) teled.Message {
 		GlobalID:   m.globalID,
 		LocalID:    r.localID,
 		FromUserID: m.from,
-		PeerUserID: other(self, m),
+		Peer:       other(self, m),
 		Out:        r.out,
 		Text:       m.text,
 		Date:       m.date,
@@ -685,6 +744,7 @@ func (d *DB) message(self int64, r *memRef, m *memMessage) teled.Message {
 
 		Pinned:      r.pinned,
 		ReplyMarkup: m.replyMarkup,
+		Action:      m.action,
 	}
 
 	for userID, rc := range m.reactions {
@@ -830,7 +890,7 @@ func (d *DB) SaveDraft(_ context.Context, userID, peerID int64, text string) (ti
 		d.drafts[userID] = map[int64]teled.Draft{}
 	}
 
-	d.drafts[userID][peerID] = teled.Draft{PeerUserID: peerID, Text: text, Date: date}
+	d.drafts[userID][peerID] = teled.Draft{Peer: peerID, Text: text, Date: date}
 
 	return date, nil
 }
@@ -953,19 +1013,16 @@ func (d *DB) EditMessage(_ context.Context, self, localID int64, edit teled.Mess
 		SelfLocalID: localID,
 		Date:        m.date,
 		EditDate:    m.editDate,
-		PeerUserID:  m.peer,
+		Peer:        other(self, m),
 	}
 	res.SelfPts = d.allocatePts(self, 1)
 	gid := m.globalID
 	d.logUpdate(self, res.SelfPts, 1, teled.UpdateEdit, &gid, nil)
 
-	if m.peer != self {
-		if pr, ok := d.refByGlobal(m.peer, m.globalID); ok {
-			res.PeerLocalID = pr.localID
-		}
-
-		res.PeerPts = d.allocatePts(m.peer, 1)
-		d.logUpdate(m.peer, res.PeerPts, 1, teled.UpdateEdit, &gid, nil)
+	for _, rc := range d.copies(self, m) {
+		rc.Pts = d.allocatePts(rc.UserID, 1)
+		d.logUpdate(rc.UserID, rc.Pts, 1, teled.UpdateEdit, &gid, nil)
+		res.Recipients = append(res.Recipients, rc)
 	}
 
 	return res, nil
@@ -992,14 +1049,12 @@ func (d *DB) DeleteMessages(_ context.Context, self int64, localIDs []int64) (te
 		if m := d.messages[r.globalID]; m != nil && !m.deleted {
 			m.deleted = true
 
-			if peer := other(self, m); peer != self {
-				if pr, ok := d.refByGlobal(peer, r.globalID); ok {
-					if _, seen := peers[peer]; !seen {
-						order = append(order, peer)
-					}
-
-					peers[peer] = append(peers[peer], pr.localID)
+			for _, rc := range d.copies(self, m) {
+				if _, seen := peers[rc.UserID]; !seen {
+					order = append(order, rc.UserID)
 				}
+
+				peers[rc.UserID] = append(peers[rc.UserID], rc.LocalID)
 			}
 		}
 
@@ -1047,11 +1102,12 @@ func (d *DB) PinMessage(_ context.Context, self, localID int64, pinned, oneSide 
 		return res, nil
 	}
 
-	if pr, ok := d.refByGlobal(peer, m.globalID); ok {
+	for _, rc := range d.copies(self, m) {
+		pr, _ := d.refByGlobal(rc.UserID, m.globalID)
 		pr.pinned = pinned
-		pts := d.allocatePts(peer, 1)
-		d.logUpdate(peer, pts, 1, teled.UpdatePin, nil, teled.EncodePinned(self, []int64{pr.localID}, pinned))
-		res.Peers = append(res.Peers, teled.PeerPinned{UserID: peer, LocalID: pr.localID, Pts: pts})
+		pts := d.allocatePts(rc.UserID, 1)
+		d.logUpdate(rc.UserID, pts, 1, teled.UpdatePin, nil, teled.EncodePinned(other(rc.UserID, m), []int64{rc.LocalID}, pinned))
+		res.Peers = append(res.Peers, teled.PeerPinned{UserID: rc.UserID, LocalID: rc.LocalID, Pts: pts})
 	}
 
 	return res, nil
@@ -1082,14 +1138,7 @@ func (d *DB) SetReaction(_ context.Context, self, localID int64, emoji string) (
 		m.reactions[self] = memReaction{emoji: emoji, date: time.Now()}
 	}
 
-	res := teled.ReactionResult{GlobalID: m.globalID, PeerUserID: other(self, m)}
-	if res.PeerUserID != self {
-		if pr, ok := d.refByGlobal(res.PeerUserID, m.globalID); ok {
-			res.PeerLocalID = pr.localID
-		}
-	}
-
-	return res, nil
+	return teled.ReactionResult{GlobalID: m.globalID, Peer: other(self, m), Others: d.copies(self, m)}, nil
 }
 
 // PinnedMessages returns the caller's pinned messages with peer, newest first.
@@ -1130,7 +1179,7 @@ func (d *DB) EditPeerFolders(_ context.Context, self int64, peers []teled.Folder
 
 	for _, p := range peers {
 		if p.FolderID == teled.FolderMain {
-			delete(d.folders[self], p.PeerUserID)
+			delete(d.folders[self], p.Peer)
 			continue
 		}
 
@@ -1138,7 +1187,7 @@ func (d *DB) EditPeerFolders(_ context.Context, self int64, peers []teled.Folder
 			d.folders[self] = make(map[int64]int)
 		}
 
-		d.folders[self][p.PeerUserID] = p.FolderID
+		d.folders[self][p.Peer] = p.FolderID
 	}
 
 	pts := d.allocatePts(self, len(peers))
@@ -1166,12 +1215,16 @@ func (d *DB) GetDialogs(_ context.Context, self int64, folderID, limit int) ([]t
 	d.mu.Lock()
 	defer d.mu.Unlock()
 
-	// peerReadGlobal reports whether peerID has read the message with globalID
-	// (their incoming copy is no longer unread).
-	peerReadGlobal := func(peerID, globalID int64) bool {
-		for _, pr := range d.refs[peerID] {
-			if pr.globalID == globalID {
-				return !pr.out && !pr.unread
+	// peerRead reports whether another holder has read the message (their
+	// incoming copy is no longer unread).
+	peerRead := func(m *memMessage) bool {
+		for _, userID := range m.holders {
+			if userID == self {
+				continue
+			}
+
+			if pr, ok := d.refByGlobal(userID, m.globalID); ok && !pr.out && !pr.unread {
+				return true
 			}
 		}
 
@@ -1190,7 +1243,7 @@ func (d *DB) GetDialogs(_ context.Context, self int64, folderID, limit int) ([]t
 		dl := byPeer[peer]
 
 		if dl == nil {
-			dl = &teled.Dialog{PeerUserID: peer}
+			dl = &teled.Dialog{Peer: peer}
 			byPeer[peer] = dl
 		}
 
@@ -1206,7 +1259,7 @@ func (d *DB) GetDialogs(_ context.Context, self int64, folderID, limit int) ([]t
 			dl.ReadInboxMaxID = r.localID
 		}
 
-		if r.out && r.localID > dl.ReadOutboxMaxID && peerReadGlobal(peer, r.globalID) {
+		if r.out && r.localID > dl.ReadOutboxMaxID && peerRead(m) {
 			dl.ReadOutboxMaxID = r.localID
 		}
 	}
@@ -1214,7 +1267,7 @@ func (d *DB) GetDialogs(_ context.Context, self int64, folderID, limit int) ([]t
 	dialogs := make([]teled.Dialog, 0, len(byPeer))
 
 	for _, dl := range byPeer {
-		dl.FolderID = d.folders[self][dl.PeerUserID]
+		dl.FolderID = d.folders[self][dl.Peer]
 		if folderID != teled.AllFolders && dl.FolderID != folderID {
 			continue
 		}
@@ -1255,15 +1308,14 @@ func (d *DB) ReadHistory(_ context.Context, self, peer, maxID int64) (teled.Read
 
 	var res teled.ReadResult
 
-	// Peer's max outgoing local id among the read messages, for the receipt.
-	readSet := make(map[int64]bool, len(readGlobals))
-	for _, g := range readGlobals {
-		readSet[g] = true
-	}
+	// Each sender's max outgoing local id among the read messages, for the
+	// receipts.
+	outbox := map[int64]int64{}
 
-	for _, pr := range d.refs[peer] {
-		if pr.out && readSet[pr.globalID] && pr.localID > res.OutboxMaxID {
-			res.OutboxMaxID = pr.localID
+	for _, g := range readGlobals {
+		m := d.messages[g]
+		if pr, ok := d.refByGlobal(m.from, g); ok && pr.out && pr.localID > outbox[m.from] {
+			outbox[m.from] = pr.localID
 		}
 	}
 
@@ -1281,9 +1333,26 @@ func (d *DB) ReadHistory(_ context.Context, self, peer, maxID int64) (teled.Read
 	res.InboxPts = d.allocatePts(self, 1)
 	d.logUpdate(self, res.InboxPts, 1, teled.UpdateReadInbox, nil, teled.EncodeRead(peer, maxID))
 
-	if res.OutboxMaxID > 0 && peer != self {
-		res.OutboxPts = d.allocatePts(peer, 1)
-		d.logUpdate(peer, res.OutboxPts, 1, teled.UpdateReadOutbox, nil, teled.EncodeRead(self, res.OutboxMaxID))
+	senders := make([]int64, 0, len(outbox))
+	for userID := range outbox {
+		senders = append(senders, userID)
+	}
+
+	sort.Slice(senders, func(i, j int) bool { return senders[i] < senders[j] })
+
+	for _, userID := range senders {
+		if userID == self {
+			continue
+		}
+
+		key := self
+		if chatID, ok := teled.PeerChat(peer); ok {
+			key = teled.ChatPeer(chatID)
+		}
+
+		rc := teled.Receipt{UserID: userID, MaxID: outbox[userID], Pts: d.allocatePts(userID, 1)}
+		d.logUpdate(userID, rc.Pts, 1, teled.UpdateReadOutbox, nil, teled.EncodeRead(key, rc.MaxID))
+		res.Receipts = append(res.Receipts, rc)
 	}
 
 	return res, nil

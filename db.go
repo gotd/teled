@@ -32,13 +32,20 @@ const (
 	AllFolders = -1
 )
 
-// ReadResult is the outcome of ReadHistory: the caller's own inbox read plus the
-// read-receipt to push to the peer whose messages were read.
+// ReadResult is the outcome of ReadHistory: the caller's own inbox read plus
+// the read-receipts to push to the senders whose messages were read.
 type ReadResult struct {
-	InboxPts    int   // caller's pts for the inbox-read update
-	UnreadCount int   // caller's remaining unread incoming messages with this peer
-	OutboxPts   int   // peer's pts for the read-receipt update; 0 when nothing to ack
-	OutboxMaxID int64 // peer's max outgoing local id that was read; 0 when none
+	InboxPts    int // caller's pts for the inbox-read update
+	UnreadCount int // caller's remaining unread incoming messages with this peer
+	// Receipts go to the senders of the read messages, ordered by user id.
+	Receipts []Receipt
+}
+
+// Receipt tells a sender that their messages were read.
+type Receipt struct {
+	UserID int64
+	MaxID  int64 // the sender's max outgoing local id that was read
+	Pts    int   // the sender's pts for the read-receipt update
 }
 
 // EncodeDeleted encodes the local ids of a delete update into an UpdateLogEntry
@@ -226,6 +233,19 @@ type DB interface {
 	// DeleteMessages marks the caller's messages (by local id) deleted, for
 	// both participants, and allocates a pts covering them to each.
 	DeleteMessages(ctx context.Context, self int64, localIDs []int64) (DeleteResult, error)
+	// CreateChat creates a basic group of the creator and members.
+	CreateChat(ctx context.Context, creatorID int64, title string, memberIDs []int64) (Chat, error)
+	// ChatByID returns a basic group with its members.
+	ChatByID(ctx context.Context, id int64) (Chat, bool, error)
+	// ChatsByIDs returns the basic groups that exist among ids.
+	ChatsByIDs(ctx context.Context, ids []int64) ([]Chat, error)
+	// AddChatMember adds userID, invited by inviterID. It returns ErrChatID
+	// for an unknown chat and ErrChatMember when the user is a member.
+	AddChatMember(ctx context.Context, chatID, userID, inviterID int64) (Chat, error)
+	// RemoveChatMember removes userID; ErrChatID when not a member.
+	RemoveChatMember(ctx context.Context, chatID, userID int64) (Chat, error)
+	// EditChatTitle renames a basic group.
+	EditChatTitle(ctx context.Context, chatID int64, title string) (Chat, error)
 	// PinMessage pins (or unpins) the caller's message by local id. Unless
 	// oneSide is set, the pin applies to the other participant's copy too. A
 	// pts is allocated and logged for everyone the pin applies to. It returns

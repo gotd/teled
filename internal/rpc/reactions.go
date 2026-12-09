@@ -104,7 +104,7 @@ func (h *Handler) messagesSendReaction(ctx context.Context, req *tg.MessagesSend
 		return nil, err
 	}
 
-	peer, err := h.resolvePeerUser(ctx, caller, req.Peer)
+	peer, err := h.resolvePeer(ctx, caller, req.Peer)
 	if err != nil {
 		return nil, err
 	}
@@ -129,7 +129,7 @@ func (h *Handler) messagesSendReaction(ctx context.Context, req *tg.MessagesSend
 		return nil, h.internal(ctx, "reaction message", err)
 	}
 
-	if !ok || m.PeerUserID != peer.ID {
+	if !ok || m.Peer != peer.key {
 		return nil, tgerr.New(400, "MESSAGE_ID_INVALID")
 	}
 
@@ -153,22 +153,29 @@ func (h *Handler) messagesSendReaction(ctx context.Context, req *tg.MessagesSend
 
 	now := int(time.Now().Unix())
 
-	if res.PeerLocalID != 0 {
-		theirs, ok, err := h.db.MessageByGlobal(ctx, res.PeerUserID, res.GlobalID)
-		if err != nil {
-			return nil, h.internal(ctx, "reacted message", err)
+	for _, rc := range res.Others {
+		theirs, ok, err := h.db.MessageByGlobal(ctx, rc.UserID, res.GlobalID)
+		if err != nil || !ok {
+			continue
 		}
 
-		if ok {
-			h.push(ctx, res.PeerUserID, []tg.UserClass{h.tgUser(caller, false), h.tgUser(peer, true)}, now,
-				reactionsUpdate(theirs),
-			)
-		}
+		e := newEntities()
+		e.message(theirs)
+		h.pushWith(ctx, rc.UserID, now, e, reactionsUpdate(theirs))
+	}
+
+	e := newEntities()
+	e.message(own)
+
+	users, chats, err := h.resolve(ctx, caller.ID, e)
+	if err != nil {
+		return nil, h.internal(ctx, "reaction entities", err)
 	}
 
 	return &tg.Updates{
 		Updates: []tg.UpdateClass{reactionsUpdate(own)},
-		Users:   []tg.UserClass{h.tgUser(caller, true), h.tgUser(peer, false)},
+		Users:   users,
+		Chats:   chats,
 		Date:    now,
 	}, nil
 }
@@ -182,15 +189,14 @@ func (h *Handler) messagesGetMessagesReactions(ctx context.Context, req *tg.Mess
 		return nil, err
 	}
 
-	peer, err := h.resolvePeerUser(ctx, caller, req.Peer)
+	peer, err := h.resolvePeer(ctx, caller, req.Peer)
 	if err != nil {
 		return nil, err
 	}
 
-	out := &tg.Updates{
-		Users: []tg.UserClass{h.tgUser(caller, true), h.tgUser(peer, false)},
-		Date:  int(time.Now().Unix()),
-	}
+	out := &tg.Updates{Date: int(time.Now().Unix())}
+	e := newEntities()
+	e.peer(peer.key)
 
 	for _, id := range req.ID {
 		m, ok, err := h.db.MessageByLocal(ctx, caller.ID, int64(id))
@@ -198,11 +204,17 @@ func (h *Handler) messagesGetMessagesReactions(ctx context.Context, req *tg.Mess
 			return nil, h.internal(ctx, "reactions message", err)
 		}
 
-		if !ok || m.PeerUserID != peer.ID {
+		if !ok || m.Peer != peer.key {
 			continue
 		}
 
 		out.Updates = append(out.Updates, reactionsUpdate(m))
+		e.message(m)
+	}
+
+	out.Users, out.Chats, err = h.resolve(ctx, caller.ID, e)
+	if err != nil {
+		return nil, h.internal(ctx, "reactions entities", err)
 	}
 
 	return out, nil
@@ -213,7 +225,7 @@ func (h *Handler) messagesGetMessagesReactions(ctx context.Context, req *tg.Mess
 // replay it.
 func reactionsUpdate(m teled.Message) *tg.UpdateMessageReactions {
 	u := &tg.UpdateMessageReactions{
-		Peer:      &tg.PeerUser{UserID: m.PeerUserID},
+		Peer:      tgPeer(m.Peer),
 		MsgID:     int(m.LocalID),
 		Reactions: messageReactions(m.Reactions),
 	}

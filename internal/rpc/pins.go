@@ -21,7 +21,7 @@ func (h *Handler) messagesUpdatePinnedMessage(ctx context.Context, req *tg.Messa
 		return nil, err
 	}
 
-	peer, err := h.resolvePeerUser(ctx, caller, req.Peer)
+	peer, err := h.resolvePeer(ctx, caller, req.Peer)
 	if err != nil {
 		return nil, err
 	}
@@ -31,7 +31,7 @@ func (h *Handler) messagesUpdatePinnedMessage(ctx context.Context, req *tg.Messa
 		return nil, h.internal(ctx, "pinned message", err)
 	}
 
-	if !ok || m.PeerUserID != peer.ID {
+	if !ok || m.Peer != peer.key {
 		return nil, tgerr.New(400, "MESSAGE_ID_INVALID")
 	}
 
@@ -48,15 +48,30 @@ func (h *Handler) messagesUpdatePinnedMessage(ctx context.Context, req *tg.Messa
 
 	now := int(time.Now().Unix())
 
+	// The others see the private chat with the caller, or the group.
+	key := caller.ID
+	if peer.isChat {
+		key = peer.key
+	}
+
 	for _, p := range res.Peers {
-		h.push(ctx, p.UserID, []tg.UserClass{h.tgUser(caller, false), h.tgUser(peer, true)}, now,
-			pinnedUpdate(caller.ID, []int64{p.LocalID}, pinned, p.Pts, 1),
-		)
+		e := newEntities()
+		e.peer(key)
+		h.pushWith(ctx, p.UserID, now, e, pinnedUpdate(key, []int64{p.LocalID}, pinned, p.Pts, 1))
+	}
+
+	e := newEntities()
+	e.peer(peer.key)
+
+	users, chats, err := h.resolve(ctx, caller.ID, e)
+	if err != nil {
+		return nil, h.internal(ctx, "pin entities", err)
 	}
 
 	return &tg.Updates{
-		Updates: []tg.UpdateClass{pinnedUpdate(peer.ID, []int64{int64(req.ID)}, pinned, res.Pts, 1)},
-		Users:   []tg.UserClass{h.tgUser(caller, true), h.tgUser(peer, false)},
+		Updates: []tg.UpdateClass{pinnedUpdate(peer.key, []int64{int64(req.ID)}, pinned, res.Pts, 1)},
+		Users:   users,
+		Chats:   chats,
 		Date:    now,
 	}, nil
 }
@@ -65,7 +80,7 @@ func (h *Handler) messagesUpdatePinnedMessage(ctx context.Context, req *tg.Messa
 func pinnedUpdate(peer int64, ids []int64, pinned bool, pts, ptsCount int) *tg.UpdatePinnedMessages {
 	u := &tg.UpdatePinnedMessages{
 		Pinned:   pinned,
-		Peer:     &tg.PeerUser{UserID: peer},
+		Peer:     tgPeer(peer),
 		Messages: int64sToInts(ids),
 		Pts:      pts,
 		PtsCount: ptsCount,

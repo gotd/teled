@@ -2,12 +2,13 @@ package teled
 
 import "time"
 
-// Message is a DM message from the perspective of one account (the viewer).
+// Message is a message of a private chat or a basic group from the
+// perspective of one account (the viewer).
 type Message struct {
-	GlobalID   int64     // canonical id, shared by both participants
+	GlobalID   int64     // canonical id, shared by all participants
 	LocalID    int64     // viewer's per-account message id
 	FromUserID int64     // sender
-	PeerUserID int64     // the other party in the conversation
+	Peer       int64     // the conversation: the other user, or ChatPeer of a group
 	Out        bool      // true if the viewer is the sender
 	Text       string    // message text
 	Date       time.Time // sent time
@@ -26,6 +27,9 @@ type Message struct {
 	FwdDate       time.Time // original send time of a forwarded message
 
 	Pinned bool // pinned by (or for) the viewer
+	// Action is the TL-encoded MessageAction of a service message, nil for
+	// a regular one.
+	Action []byte
 	// ReplyMarkup is the bot's keyboard (a TL-encoded ReplyMarkupClass), nil
 	// when there is none.
 	ReplyMarkup []byte
@@ -45,13 +49,15 @@ type Reaction struct {
 // ReactionResult is the outcome of setting a reaction: the message as each
 // participant knows it.
 type ReactionResult struct {
-	GlobalID    int64
-	PeerUserID  int64
-	PeerLocalID int64 // 0 when the peer has no copy (self-chat)
+	GlobalID int64
+	Peer     int64
+	Others   []Recipient // the other users' copies; Pts is unused
 }
 
 // Outgoing is a DM to persist.
 type Outgoing struct {
+	// PeerID is a peer key: the user, or ChatPeer of a group, whose current
+	// members all get a copy.
 	FromID, PeerID int64
 	Text           string
 	Entities       []byte // TL-encoded, nil to detect from the text
@@ -64,6 +70,8 @@ type Outgoing struct {
 	FwdDate        time.Time
 	// ReplyMarkup is a bot's keyboard, TL-encoded; nil for none.
 	ReplyMarkup []byte
+	// Action makes a service message: a TL-encoded MessageAction.
+	Action []byte
 }
 
 // MessageEdit is a change to a sent message.
@@ -79,7 +87,7 @@ type MessageEdit struct {
 
 // Dialog is one conversation in an account's dialog list.
 type Dialog struct {
-	PeerUserID      int64
+	Peer            int64
 	TopMessageID    int64
 	ReadInboxMaxID  int64 // max incoming id the owner has read
 	ReadOutboxMaxID int64 // max of the owner's outgoing ids the peer has read
@@ -90,15 +98,15 @@ type Dialog struct {
 
 // FolderPeer is a dialog with the folder it is in.
 type FolderPeer struct {
-	PeerUserID int64 `json:"peer"`
-	FolderID   int   `json:"folder"`
+	Peer     int64 `json:"peer"`
+	FolderID int   `json:"folder"`
 }
 
 // Draft is a saved, unsent message for a conversation.
 type Draft struct {
-	PeerUserID int64
-	Text       string
-	Date       time.Time
+	Peer int64
+	Text string
+	Date time.Time
 }
 
 // EditResult is the outcome of editing a message.
@@ -106,11 +114,12 @@ type EditResult struct {
 	GlobalID    int64
 	SelfLocalID int64
 	SelfPts     int
-	PeerUserID  int64
-	PeerLocalID int64 // 0 when the peer has no copy (self-chat)
-	PeerPts     int
-	Date        time.Time
-	EditDate    time.Time
+	Peer        int64 // the conversation
+	// Recipients are the other participants' copies, each with the pts of
+	// the edit.
+	Recipients []Recipient
+	Date       time.Time
+	EditDate   time.Time
 }
 
 // PinResult is the outcome of pinning or unpinning a message.
@@ -148,18 +157,15 @@ type PeerDeleted struct {
 	PtsCount int
 }
 
-// SentMessage is the result of persisting a DM: the per-account local ids and
-// pts allocated for each participant.
+// SentMessage is the result of persisting a message: the per-account local
+// ids and pts allocated for each participant.
 type SentMessage struct {
-	GlobalID         int64
-	Date             time.Time
-	SenderLocalID    int64
-	SenderPts        int
-	RecipientLocalID int64
-	RecipientPts     int
-	SelfChat         bool // true when sender == peer (no separate recipient copy)
-	// RecipientFolderPts is the recipient's pts for taking the chat out of
-	// their archive, which an incoming message does; 0 when it was not
-	// archived.
-	RecipientFolderPts int
+	GlobalID      int64
+	Date          time.Time
+	SenderLocalID int64
+	SenderPts     int
+	SelfChat      bool // true when sender == peer (no separate recipient copy)
+	// Recipients are the copies of the other participants: the peer of a
+	// private chat, the other members of a group.
+	Recipients []Recipient
 }

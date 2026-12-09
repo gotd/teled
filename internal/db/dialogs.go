@@ -22,17 +22,18 @@ FROM (
            COALESCE(MAX(message_id) FILTER (WHERE out AND peer_read), 0) AS read_outbox
     FROM (
         SELECT r.message_id, r.out, r.unread,
-               CASE WHEN m.from_user_id = $1 THEN m.peer_user_id ELSE m.from_user_id END AS peer,
-               (pr.global_id IS NOT NULL AND NOT pr.unread) AS peer_read
+               CASE WHEN m.peer_chat_id IS NOT NULL THEN -m.peer_chat_id
+    WHEN m.from_user_id = $1 THEN m.peer_user_id ELSE m.from_user_id END AS peer,
+               -- Another holder read it: the peer, or a member of the group.
+               EXISTS (SELECT 1 FROM message_refs pr
+                       WHERE pr.global_id = r.global_id AND NOT pr.out AND NOT pr.unread) AS peer_read
         FROM message_refs r
         JOIN messages m ON m.global_id = r.global_id
-        LEFT JOIN message_refs pr ON pr.global_id = r.global_id AND NOT pr.out
-             AND pr.user_id = (CASE WHEN m.from_user_id = $1 THEN m.peer_user_id ELSE m.from_user_id END)
         WHERE r.user_id = $1 AND NOT m.deleted
     ) s
     GROUP BY peer
 ) g
-LEFT JOIN dialog_folders f ON f.user_id = $1 AND f.peer_user_id = g.peer
+LEFT JOIN dialog_folders f ON f.user_id = $1 AND f.peer = g.peer
 WHERE $2 < 0 OR COALESCE(f.folder_id, 0) = $2
 ORDER BY g.top DESC
 LIMIT ` + strconv.Itoa(limit)
@@ -48,7 +49,7 @@ LIMIT ` + strconv.Itoa(limit)
 	for rows.Next() {
 		var d teled.Dialog
 		if err := rows.Scan(
-			&d.PeerUserID, &d.TopMessageID, &d.UnreadCount, &d.ReadInboxMaxID, &d.ReadOutboxMaxID, &d.FolderID,
+			&d.Peer, &d.TopMessageID, &d.UnreadCount, &d.ReadInboxMaxID, &d.ReadOutboxMaxID, &d.FolderID,
 		); err != nil {
 			return nil, errors.Wrap(err, "scan")
 		}
@@ -80,12 +81,12 @@ func (db *DB) EditPeerFolders(ctx context.Context, self int64, peers []teled.Fol
 
 	for _, p := range peers {
 		if p.FolderID == teled.FolderMain {
-			_, err = tx.Exec(ctx, `DELETE FROM dialog_folders WHERE user_id = $1 AND peer_user_id = $2`, self, p.PeerUserID)
+			_, err = tx.Exec(ctx, `DELETE FROM dialog_folders WHERE user_id = $1 AND peer = $2`, self, p.Peer)
 		} else {
 			_, err = tx.Exec(ctx, `
-INSERT INTO dialog_folders (user_id, peer_user_id, folder_id) VALUES ($1, $2, $3)
-ON CONFLICT (user_id, peer_user_id) DO UPDATE SET folder_id = excluded.folder_id`,
-				self, p.PeerUserID, p.FolderID)
+INSERT INTO dialog_folders (user_id, peer, folder_id) VALUES ($1, $2, $3)
+ON CONFLICT (user_id, peer) DO UPDATE SET folder_id = excluded.folder_id`,
+				self, p.Peer, p.FolderID)
 		}
 
 		if err != nil {
@@ -111,7 +112,7 @@ ON CONFLICT (user_id, peer_user_id) DO UPDATE SET folder_id = excluded.folder_id
 
 // DialogFolders returns the folder of each dialog not in the main list.
 func (db *DB) DialogFolders(ctx context.Context, self int64) (map[int64]int, error) {
-	rows, err := db.pool.Query(ctx, `SELECT peer_user_id, folder_id FROM dialog_folders WHERE user_id = $1`, self)
+	rows, err := db.pool.Query(ctx, `SELECT peer, folder_id FROM dialog_folders WHERE user_id = $1`, self)
 	if err != nil {
 		return nil, errors.Wrap(err, "query")
 	}
@@ -150,26 +151,49 @@ func (db *DB) ReadHistory(ctx context.Context, self, peer, maxID int64) (teled.R
 
 	defer func() { _ = tx.Rollback(ctx) }()
 
-	// The peer's max outgoing local id among the messages being read, for the
-	// read-receipt.
+	// Each sender's max outgoing local id among the messages being read, for
+	// the read-receipts.
 	var res teled.ReadResult
-	if err := tx.QueryRow(ctx, `
-SELECT COALESCE(MAX(pr.message_id), 0)
+
+	rows, err := tx.Query(ctx, `
+SELECT pr.user_id, MAX(pr.message_id)
 FROM message_refs r
 JOIN messages m ON m.global_id = r.global_id
-JOIN message_refs pr ON pr.global_id = r.global_id AND pr.user_id = $3 AND pr.out
-WHERE r.user_id = $1 AND NOT r.out AND r.message_id <= $2
-  AND (CASE WHEN m.from_user_id = $1 THEN m.peer_user_id ELSE m.from_user_id END) = $3`,
+JOIN message_refs pr ON pr.global_id = r.global_id AND pr.user_id = m.from_user_id AND pr.out
+WHERE r.user_id = $1 AND NOT r.out AND r.message_id <= $2 AND m.from_user_id <> $1
+  AND (CASE WHEN m.peer_chat_id IS NOT NULL THEN -m.peer_chat_id
+    WHEN m.from_user_id = $1 THEN m.peer_user_id ELSE m.from_user_id END) = $3
+GROUP BY pr.user_id
+ORDER BY pr.user_id`,
 		self, maxID, peer,
-	).Scan(&res.OutboxMaxID); err != nil {
+	)
+	if err != nil {
 		return teled.ReadResult{}, errors.Wrap(err, "outbox max")
+	}
+
+	for rows.Next() {
+		var rc teled.Receipt
+		if err := rows.Scan(&rc.UserID, &rc.MaxID); err != nil {
+			rows.Close()
+
+			return teled.ReadResult{}, errors.Wrap(err, "scan outbox max")
+		}
+
+		res.Receipts = append(res.Receipts, rc)
+	}
+
+	rows.Close()
+
+	if err := rows.Err(); err != nil {
+		return teled.ReadResult{}, errors.Wrap(err, "outbox max rows")
 	}
 
 	if _, err := tx.Exec(ctx, `
 UPDATE message_refs r SET unread = false
 FROM messages m
 WHERE r.global_id = m.global_id AND r.user_id = $1 AND NOT r.out AND r.message_id <= $2
-  AND (CASE WHEN m.from_user_id = $1 THEN m.peer_user_id ELSE m.from_user_id END) = $3`,
+  AND (CASE WHEN m.peer_chat_id IS NOT NULL THEN -m.peer_chat_id
+    WHEN m.from_user_id = $1 THEN m.peer_user_id ELSE m.from_user_id END) = $3`,
 		self, maxID, peer,
 	); err != nil {
 		return teled.ReadResult{}, errors.Wrap(err, "mark read")
@@ -180,7 +204,8 @@ SELECT count(*)
 FROM message_refs r
 JOIN messages m ON m.global_id = r.global_id
 WHERE r.user_id = $1 AND NOT r.out AND r.unread
-  AND (CASE WHEN m.from_user_id = $1 THEN m.peer_user_id ELSE m.from_user_id END) = $2`,
+  AND (CASE WHEN m.peer_chat_id IS NOT NULL THEN -m.peer_chat_id
+    WHEN m.from_user_id = $1 THEN m.peer_user_id ELSE m.from_user_id END) = $2`,
 		self, peer,
 	).Scan(&res.UnreadCount); err != nil {
 		return teled.ReadResult{}, errors.Wrap(err, "remaining unread")
@@ -194,12 +219,19 @@ WHERE r.user_id = $1 AND NOT r.out AND r.unread
 		return teled.ReadResult{}, errors.Wrap(err, "log read")
 	}
 
-	if res.OutboxMaxID > 0 && peer != self {
-		if res.OutboxPts, err = allocatePts(ctx, tx, peer, 1); err != nil {
+	// A sender sees the private chat with the reader, or the group.
+	key := self
+	if peer < 0 {
+		key = peer
+	}
+
+	for i := range res.Receipts {
+		rc := &res.Receipts[i]
+		if rc.Pts, err = allocatePts(ctx, tx, rc.UserID, 1); err != nil {
 			return teled.ReadResult{}, errors.Wrap(err, "allocate outbox")
 		}
 
-		if err := logUpdate(ctx, tx, peer, res.OutboxPts, 1, updReadOutbox, nil, teled.EncodeRead(self, res.OutboxMaxID)); err != nil {
+		if err := logUpdate(ctx, tx, rc.UserID, rc.Pts, 1, updReadOutbox, nil, teled.EncodeRead(key, rc.MaxID)); err != nil {
 			return teled.ReadResult{}, errors.Wrap(err, "log receipt")
 		}
 	}
