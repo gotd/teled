@@ -26,6 +26,10 @@ func (h *Handler) messagesUpdatePinnedMessage(ctx context.Context, req *tg.Messa
 		return nil, err
 	}
 
+	if peer.isChannel {
+		return h.pinChannelMessage(ctx, caller, peer, int64(req.ID), !req.Unpin)
+	}
+
 	m, ok, err := h.db.MessageByLocal(ctx, caller.ID, int64(req.ID))
 	if err != nil {
 		return nil, h.internal(ctx, "pinned message", err)

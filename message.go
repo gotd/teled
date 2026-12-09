@@ -27,6 +27,8 @@ type Message struct {
 	FwdDate       time.Time // original send time of a forwarded message
 
 	Pinned bool // pinned by (or for) the viewer
+	// Post is a post of a broadcast channel.
+	Post bool
 	// Action is the TL-encoded MessageAction of a service message, nil for
 	// a regular one.
 	Action []byte

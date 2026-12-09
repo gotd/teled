@@ -43,6 +43,17 @@ func (h *Handler) messagesSendMessage(ctx context.Context, req *tg.MessagesSendM
 		return nil, err
 	}
 
+	if peer.isChannel {
+		if err := peer.writable(); err != nil {
+			return nil, err
+		}
+
+		return h.sendChannel(ctx, caller, teled.ChannelOutgoing{
+			ChannelID: peer.channel.ID, FromID: caller.ID, Text: req.Message, Entities: entities,
+			RandomID: req.RandomID, ReplyToID: replyToID(req.ReplyTo), ReplyMarkup: markup,
+		})
+	}
+
 	sent, err := h.db.SendMessage(ctx, teled.Outgoing{
 		FromID:         caller.ID,
 		PeerID:         peer.key,
@@ -170,6 +181,10 @@ func (h *Handler) messagesGetHistory(ctx context.Context, req *tg.MessagesGetHis
 		return nil, err
 	}
 
+	if err := peer.readable(); err != nil {
+		return nil, err
+	}
+
 	limit := req.Limit
 	if limit <= 0 || limit > historyMaxLimit {
 		limit = historyDefaultLimit
@@ -183,6 +198,10 @@ func (h *Handler) messagesGetHistory(ctx context.Context, req *tg.MessagesGetHis
 	msgs = slices.DeleteFunc(msgs, func(m teled.Message) bool {
 		return (req.MinID > 0 && m.LocalID <= int64(req.MinID)) || (req.MaxID > 0 && m.LocalID >= int64(req.MaxID))
 	})
+
+	if peer.isChannel {
+		return h.channelMessages(ctx, caller.ID, peer, msgs)
+	}
 
 	return h.messagesOf(ctx, caller.ID, peer.key, msgs)
 }
@@ -207,13 +226,31 @@ func (h *Handler) messagesOf(ctx context.Context, self, peer int64, msgs []teled
 	return &tg.MessagesMessages{Messages: out, Users: users, Chats: chats}, nil
 }
 
+// older returns messages older than offsetID, newest first.
+func (h *Handler) older(ctx context.Context, self, peer, offsetID int64, limit int) ([]teled.Message, error) {
+	if channelID, ok := teled.PeerChannel(peer); ok {
+		return h.db.ChannelHistory(ctx, self, channelID, offsetID, limit)
+	}
+
+	return h.db.GetHistory(ctx, self, peer, offsetID, limit)
+}
+
+// newer returns messages newer than minID, oldest first.
+func (h *Handler) newer(ctx context.Context, self, peer, minID int64, limit int) ([]teled.Message, error) {
+	if channelID, ok := teled.PeerChannel(peer); ok {
+		return h.db.ChannelHistoryAfter(ctx, self, channelID, minID, limit)
+	}
+
+	return h.db.GetHistoryAfter(ctx, self, peer, minID, limit)
+}
+
 // history returns a page of history, newest first, as messages.getHistory
 // pages it: from the first message older than offsetID (the newest when 0),
 // shifted by addOffset. A negative addOffset takes that many messages newer
 // than the offset, which is how clients load forward and around a message.
 func (h *Handler) history(ctx context.Context, self, peer int64, offsetID, addOffset, limit int) ([]teled.Message, error) {
 	if addOffset >= 0 {
-		msgs, err := h.db.GetHistory(ctx, self, peer, int64(offsetID), limit+addOffset)
+		msgs, err := h.older(ctx, self, peer, int64(offsetID), limit+addOffset)
 		if err != nil {
 			return nil, err
 		}
@@ -230,7 +267,7 @@ func (h *Handler) history(ctx context.Context, self, peer int64, offsetID, addOf
 	var out []teled.Message
 
 	if offsetID > 0 {
-		after, err := h.db.GetHistoryAfter(ctx, self, peer, int64(offsetID)-1, newer)
+		after, err := h.newer(ctx, self, peer, int64(offsetID)-1, newer)
 		if err != nil {
 			return nil, err
 		}
@@ -240,7 +277,7 @@ func (h *Handler) history(ctx context.Context, self, peer int64, offsetID, addOf
 	}
 
 	if rest := limit - newer; rest > 0 {
-		older, err := h.db.GetHistory(ctx, self, peer, int64(offsetID), rest)
+		older, err := h.older(ctx, self, peer, int64(offsetID), rest)
 		if err != nil {
 			return nil, err
 		}
@@ -293,16 +330,31 @@ func (h *Handler) messagesSearch(ctx context.Context, req *tg.MessagesSearchRequ
 		limit = historyDefaultLimit
 	}
 
+	if err := peer.readable(); err != nil {
+		return nil, err
+	}
+
 	var msgs []teled.Message
 
-	if _, ok := req.Filter.(*tg.InputMessagesFilterPinned); ok {
+	_, pinned := req.Filter.(*tg.InputMessagesFilterPinned)
+
+	switch {
+	case peer.isChannel && pinned:
+		msgs, err = h.db.ChannelPinned(ctx, caller.ID, peer.channel.ID, limit)
+	case peer.isChannel:
+		msgs, err = h.db.SearchChannel(ctx, caller.ID, peer.channel.ID, req.Q, limit)
+	case pinned:
 		msgs, err = h.searchPinned(ctx, caller.ID, peer.key, req.Q, limit)
-	} else {
+	default:
 		msgs, err = h.db.SearchMessages(ctx, caller.ID, peer.key, req.Q, limit)
 	}
 
 	if err != nil {
 		return nil, h.internal(ctx, "search messages", err)
+	}
+
+	if peer.isChannel {
+		return h.channelMessages(ctx, caller.ID, peer, msgs)
 	}
 
 	return h.messagesOf(ctx, caller.ID, peer.key, msgs)
@@ -385,7 +437,7 @@ func (h *Handler) contactsResolveUsername(ctx context.Context, req *tg.ContactsR
 	}
 
 	if !ok {
-		return nil, tgerr.New(400, "USERNAME_NOT_OCCUPIED")
+		return h.resolveChannelUsername(ctx, req.Username)
 	}
 
 	return &tg.ContactsResolvedPeer{

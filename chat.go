@@ -6,16 +6,33 @@ import (
 )
 
 // Peer keys identify a conversation of an account: the user id of a private
-// chat, or the negated id of a basic group, as in the Bot API. Dialogs,
-// drafts, folders and the update log are keyed by them.
+// chat, the negated id of a basic group, or ChannelPeer of a channel, as in
+// the Bot API. Dialogs, drafts, folders and the update log are keyed by them.
 
 // ChatPeer returns the peer key of a basic group.
 func ChatPeer(chatID int64) int64 { return -chatID }
 
-// PeerChat returns the group id of a peer key; ok is false for a user.
+// PeerChat returns the group id of a peer key; ok is false for a user or
+// a channel.
 func PeerChat(peer int64) (chatID int64, ok bool) {
-	if peer < 0 {
+	if peer < 0 && peer > channelPeerBase {
 		return -peer, true
+	}
+
+	return 0, false
+}
+
+// channelPeerBase offsets the peer keys of channels, as -100… in the Bot API.
+const channelPeerBase = -1_000_000_000_000
+
+// ChannelPeer returns the peer key of a channel or a supergroup.
+func ChannelPeer(channelID int64) int64 { return channelPeerBase - channelID }
+
+// PeerChannel returns the channel id of a peer key; ok is false for a user
+// or a basic group.
+func PeerChannel(peer int64) (channelID int64, ok bool) {
+	if peer <= channelPeerBase {
+		return channelPeerBase - peer, true
 	}
 
 	return 0, false

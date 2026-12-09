@@ -72,6 +72,12 @@ func (h *Handler) messagesSendMedia(ctx context.Context, req *tg.MessagesSendMed
 		return nil, err
 	}
 
+	if peer.isChannel {
+		if err := peer.writable(); err != nil {
+			return nil, err
+		}
+	}
+
 	fileID, ok := uploadedFileID(req.Media)
 	if !ok {
 		return nil, tgerr.New(400, "MEDIA_INVALID")
@@ -105,6 +111,13 @@ func (h *Handler) messagesSendMedia(ctx context.Context, req *tg.MessagesSendMed
 	markup, err := botMarkup(caller, req.ReplyMarkup)
 	if err != nil {
 		return nil, err
+	}
+
+	if peer.isChannel {
+		return h.sendChannel(ctx, caller, teled.ChannelOutgoing{
+			ChannelID: peer.channel.ID, FromID: caller.ID, Text: req.Message, Entities: entities,
+			RandomID: req.RandomID, MediaFileID: file.ID, ReplyToID: replyToID(req.ReplyTo), ReplyMarkup: markup,
+		})
 	}
 
 	sent, err := h.db.SendMessage(ctx, teled.Outgoing{

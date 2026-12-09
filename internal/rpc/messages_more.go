@@ -49,13 +49,14 @@ func (h *Handler) messagesGetDialogs(ctx context.Context, req *tg.MessagesGetDia
 	}
 
 	e := newEntities()
-	outDialogs := make([]tg.DialogClass, 0, len(dialogs))
-	messages := make([]tg.MessageClass, 0, len(dialogs))
+	dated := make([]datedDialog, 0, len(dialogs))
 	seen := make(map[int64]bool, len(dialogs))
 
 	for _, dl := range dialogs {
 		seen[dl.Peer] = true
 		e.peer(dl.Peer)
+
+		dd := datedDialog{key: dl.Peer, dialog: dialogOf(dl, draftByPeer)}
 
 		top, err := h.db.GetHistory(ctx, caller.ID, dl.Peer, 0, 1)
 		if err != nil {
@@ -63,11 +64,43 @@ func (h *Handler) messagesGetDialogs(ctx context.Context, req *tg.MessagesGetDia
 		}
 
 		if len(top) > 0 {
-			messages = append(messages, messageOf(top[0]))
+			dd.top, dd.date = &top[0], top[0].Date
 			e.message(top[0])
 		}
 
-		outDialogs = append(outDialogs, dialogOf(dl, draftByPeer))
+		dated = append(dated, dd)
+	}
+
+	channels, err := h.channelDialogs(ctx, caller.ID, req.FolderID, folders, e)
+	if err != nil {
+		return nil, h.internal(ctx, "channel dialogs", err)
+	}
+
+	for _, dd := range channels {
+		seen[dd.key] = true
+
+		if dr, ok := draftByPeer[dd.key]; ok {
+			dd.dialog.Draft = draftMessage(dr)
+			dd.dialog.SetFlags()
+		}
+	}
+
+	dated = append(dated, channels...)
+	sortDialogs(dated)
+
+	if len(dated) > limit {
+		dated = dated[:limit]
+	}
+
+	outDialogs := make([]tg.DialogClass, 0, len(dated))
+	messages := make([]tg.MessageClass, 0, len(dated))
+
+	for _, dd := range dated {
+		outDialogs = append(outDialogs, dd.dialog)
+
+		if dd.top != nil {
+			messages = append(messages, messageOf(*dd.top))
+		}
 	}
 
 	// A draft alone forms a dialog (no messages exchanged yet). Prepend those
@@ -156,6 +189,8 @@ func (h *Handler) messagesGetPeerDialogs(ctx context.Context, peers []tg.InputDi
 	out := &tg.MessagesPeerDialogs{State: *tgState(st)}
 	e := newEntities()
 
+	var channels []datedDialog
+
 	for _, p := range peers {
 		dp, ok := p.(*tg.InputDialogPeer)
 		if !ok {
@@ -164,6 +199,32 @@ func (h *Handler) messagesGetPeerDialogs(ctx context.Context, peers []tg.InputDi
 
 		peer, err := h.resolvePeer(ctx, caller, dp.Peer)
 		if err != nil {
+			continue
+		}
+
+		if peer.isChannel {
+			if channels == nil {
+				if channels, err = h.channelDialogs(ctx, caller.ID, teled.AllFolders, folders, e); err != nil {
+					return nil, h.internal(ctx, "channel dialogs", err)
+				}
+			}
+
+			for _, dd := range channels {
+				if dd.key != peer.key {
+					continue
+				}
+
+				if dr, ok := draftByPeer[dd.key]; ok {
+					dd.dialog.Draft = draftMessage(dr)
+					dd.dialog.SetFlags()
+				}
+
+				out.Dialogs = append(out.Dialogs, dd.dialog)
+				if dd.top != nil {
+					out.Messages = append(out.Messages, messageOf(*dd.top))
+				}
+			}
+
 			continue
 		}
 
@@ -206,6 +267,11 @@ func (h *Handler) messagesReadHistory(ctx context.Context, req *tg.MessagesReadH
 	peer, err := h.resolvePeer(ctx, caller, req.Peer)
 	if err != nil {
 		return nil, err
+	}
+
+	if peer.isChannel {
+		// Channels are read with channels.readHistory.
+		return nil, tgerr.New(400, "PEER_ID_INVALID")
 	}
 
 	res, err := h.db.ReadHistory(ctx, caller.ID, peer.key, int64(req.MaxID))
@@ -264,7 +330,8 @@ func (h *Handler) messagesEditMessage(ctx context.Context, req *tg.MessagesEditM
 		return nil, err
 	}
 
-	if _, err := h.resolvePeer(ctx, caller, req.Peer); err != nil {
+	peer, err := h.resolvePeer(ctx, caller, req.Peer)
+	if err != nil {
 		return nil, err
 	}
 
@@ -281,6 +348,10 @@ func (h *Handler) messagesEditMessage(ctx context.Context, req *tg.MessagesEditM
 	edit := teled.MessageEdit{Entities: entities, ReplyMarkup: markup}
 	if text, ok := req.GetMessage(); ok {
 		edit.Text = &text
+	}
+
+	if peer.isChannel {
+		return h.editChannelMessage(ctx, caller, peer, int64(req.ID), edit)
 	}
 
 	res, err := h.db.EditMessage(ctx, caller.ID, int64(req.ID), edit)

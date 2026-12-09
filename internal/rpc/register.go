@@ -102,8 +102,23 @@ func (h *Handler) register(d *tg.ServerDispatcher) {
 	d.OnMessagesSendMedia(h.messagesSendMedia)
 	d.OnUploadGetFile(h.uploadGetFile)
 
-	// Channels (out of scope; stub).
+	// Channels and supergroups.
+	d.OnChannelsCreateChannel(h.channelsCreateChannel)
+	d.OnChannelsGetChannels(h.channelsGetChannels)
+	d.OnChannelsGetFullChannel(h.channelsGetFullChannel)
+	d.OnChannelsJoinChannel(h.channelsJoinChannel)
+	d.OnChannelsInviteToChannel(h.channelsInviteToChannel)
+	d.OnChannelsLeaveChannel(h.channelsLeaveChannel)
+	d.OnChannelsEditTitle(h.channelsEditTitle)
+	d.OnMessagesEditChatAbout(h.messagesEditChatAbout)
+	d.OnChannelsCheckUsername(h.channelsCheckUsername)
+	d.OnChannelsUpdateUsername(h.channelsUpdateUsername)
+	d.OnChannelsGetParticipants(h.channelsGetParticipants)
+	d.OnChannelsGetParticipant(h.channelsGetParticipant)
 	d.OnChannelsGetMessages(h.channelsGetMessages)
+	d.OnChannelsReadHistory(h.channelsReadHistory)
+	d.OnChannelsDeleteMessages(h.channelsDeleteMessages)
+	d.OnUpdatesGetChannelDifference(h.updatesGetChannelDifference)
 
 	// Startup feature probes (read-only stubs; see startup_stubs.go).
 	d.OnMessagesGetTopReactions(h.messagesGetTopReactions)

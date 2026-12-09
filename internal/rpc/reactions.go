@@ -124,6 +124,10 @@ func (h *Handler) messagesSendReaction(ctx context.Context, req *tg.MessagesSend
 		return nil, tgerr.New(400, "REACTIONS_TOO_MANY")
 	}
 
+	if peer.isChannel {
+		return h.reactChannel(ctx, caller, peer, int64(req.MsgID), emoji)
+	}
+
 	m, ok, err := h.db.MessageByLocal(ctx, caller.ID, int64(req.MsgID))
 	if err != nil {
 		return nil, h.internal(ctx, "reaction message", err)
@@ -197,6 +201,32 @@ func (h *Handler) messagesGetMessagesReactions(ctx context.Context, req *tg.Mess
 	out := &tg.Updates{Date: int(time.Now().Unix())}
 	e := newEntities()
 	e.peer(peer.key)
+
+	if peer.isChannel {
+		if err := peer.readable(); err != nil {
+			return nil, err
+		}
+
+		ids := make([]int64, 0, len(req.ID))
+		for _, id := range req.ID {
+			ids = append(ids, int64(id))
+		}
+
+		msgs, err := h.db.ChannelMessages(ctx, caller.ID, peer.channel.ID, ids)
+		if err != nil {
+			return nil, h.internal(ctx, "reactions messages", err)
+		}
+
+		for _, m := range msgs {
+			out.Updates = append(out.Updates, reactionsUpdate(m))
+		}
+
+		if out.Users, out.Chats, err = h.resolve(ctx, caller.ID, e); err != nil {
+			return nil, h.internal(ctx, "reactions entities", err)
+		}
+
+		return out, nil
+	}
 
 	for _, id := range req.ID {
 		m, ok, err := h.db.MessageByLocal(ctx, caller.ID, int64(id))

@@ -148,7 +148,3 @@ func (h *Handler) messagesGetPinnedDialogs(context.Context, int) (*tg.MessagesPe
 func (h *Handler) messagesGetStickers(context.Context, *tg.MessagesGetStickersRequest) (tg.MessagesStickersClass, error) {
 	return &tg.MessagesStickers{Hash: 1337}, nil
 }
-
-func (h *Handler) channelsGetMessages(context.Context, *tg.ChannelsGetMessagesRequest) (tg.MessagesMessagesClass, error) {
-	return &tg.MessagesChannelMessages{}, nil
-}
