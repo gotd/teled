@@ -114,6 +114,19 @@ func TestDiscussion(t *testing.T) {
 			require.Equal(t, root, d.Messages[0].GetID())
 			require.Zero(t, d.MaxID)
 
+			// The difference carries the post's comment thread too.
+			diff := channelDifference(ctx, t, api, news, 0).(*tg.UpdatesChannelDifference)
+
+			var found bool
+
+			for _, m := range diff.NewMessages {
+				if m.GetID() == post {
+					_, found = m.(*tg.Message).GetReplies()
+				}
+			}
+
+			require.True(t, found)
+
 			res, err := api.MessagesSendMessage(ctx, &tg.MessagesSendMessageRequest{
 				Peer: groupPeer, Message: "первый", RandomID: 2, ReplyTo: &tg.InputReplyToMessage{ReplyToMsgID: root},
 			})

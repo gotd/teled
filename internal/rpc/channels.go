@@ -1161,6 +1161,8 @@ func (h *Handler) updatesGetChannelDifference(
 				return nil, h.internal(ctx, "channel difference messages", err)
 			}
 
+			h.discussions(ctx, caller.ID, msgs)
+
 			for _, m := range msgs {
 				e.message(m)
 
