@@ -102,6 +102,11 @@ func (h *Handler) messagesSendMedia(ctx context.Context, req *tg.MessagesSendMed
 		return nil, tgerr.New(400, "ENTITY_BOUNDS_INVALID")
 	}
 
+	markup, err := botMarkup(caller, req.ReplyMarkup)
+	if err != nil {
+		return nil, err
+	}
+
 	sent, err := h.db.SendMessage(ctx, teled.Outgoing{
 		FromID:         caller.ID,
 		PeerID:         peer.ID,
@@ -110,6 +115,7 @@ func (h *Handler) messagesSendMedia(ctx context.Context, req *tg.MessagesSendMed
 		RandomID:       req.RandomID,
 		MediaFileID:    file.ID,
 		ReplyToLocalID: replyToID(req.ReplyTo),
+		ReplyMarkup:    markup,
 	})
 	if err != nil {
 		return nil, h.internal(ctx, "send media message", err)

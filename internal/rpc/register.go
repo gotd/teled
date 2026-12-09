@@ -29,6 +29,8 @@ func (h *Handler) register(d *tg.ServerDispatcher) {
 	d.OnBotsSetBotCommands(h.botsSetBotCommands)
 	d.OnBotsGetBotCommands(h.botsGetBotCommands)
 	d.OnBotsResetBotCommands(h.botsResetBotCommands)
+	d.OnMessagesGetBotCallbackAnswer(h.messagesGetBotCallbackAnswer)
+	d.OnMessagesSetBotCallbackAnswer(h.messagesSetBotCallbackAnswer)
 
 	// Users (M2, storage-backed).
 	d.OnUsersGetUsers(h.usersGetUsers)

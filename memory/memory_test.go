@@ -188,7 +188,7 @@ func TestDBMessagingFlow(t *testing.T) {
 	require.Equal(t, hist[0].LocalID, dialogs[0].ReadInboxMaxID)
 
 	// Alice edits her message.
-	editRes, err := d.EditMessage(ctx, alice.ID, sent.SenderLocalID, "hello", nil)
+	editRes, err := d.EditMessage(ctx, alice.ID, sent.SenderLocalID, edit("hello"))
 	require.NoError(t, err)
 	require.Equal(t, bob.ID, editRes.PeerUserID)
 	require.NotZero(t, editRes.PeerLocalID)
@@ -198,7 +198,7 @@ func TestDBMessagingFlow(t *testing.T) {
 	require.False(t, hist[0].EditDate.IsZero())
 
 	// Editing someone else's / missing message fails with ErrMessageID.
-	_, err = d.EditMessage(ctx, bob.ID, 999, "x", nil)
+	_, err = d.EditMessage(ctx, bob.ID, 999, edit("x"))
 	require.ErrorIs(t, err, teled.ErrMessageID)
 
 	// Alice deletes her message.
@@ -236,7 +236,7 @@ func TestDBDifference(t *testing.T) {
 	require.NoError(t, err)
 	_, err = d.ReadHistory(ctx, bob.ID, alice.ID, 1)
 	require.NoError(t, err)
-	_, err = d.EditMessage(ctx, alice.ID, sent.SenderLocalID, "edited", nil)
+	_, err = d.EditMessage(ctx, alice.ID, sent.SenderLocalID, edit("edited"))
 	require.NoError(t, err)
 	_, err = d.DeleteMessages(ctx, alice.ID, []int64{sent.SenderLocalID})
 	require.NoError(t, err)
@@ -494,4 +494,9 @@ func TestDBBotFatherStateAndCommands(t *testing.T) {
 	require.NoError(t, d.ResetBotCommands(ctx, bot.ID, "default", ""))
 	cmds, _ = d.BotCommands(ctx, bot.ID, "default", "")
 	require.Nil(t, cmds)
+}
+
+// edit replaces a message's text.
+func edit(text string) teled.MessageEdit {
+	return teled.MessageEdit{Text: &text}
 }

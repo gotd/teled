@@ -38,6 +38,11 @@ func (h *Handler) messagesSendMessage(ctx context.Context, req *tg.MessagesSendM
 		return nil, tgerr.New(400, "ENTITY_BOUNDS_INVALID")
 	}
 
+	markup, err := botMarkup(caller, req.ReplyMarkup)
+	if err != nil {
+		return nil, err
+	}
+
 	sent, err := h.db.SendMessage(ctx, teled.Outgoing{
 		FromID:         caller.ID,
 		PeerID:         peer.ID,
@@ -45,6 +50,7 @@ func (h *Handler) messagesSendMessage(ctx context.Context, req *tg.MessagesSendM
 		Entities:       entities,
 		RandomID:       req.RandomID,
 		ReplyToLocalID: replyToID(req.ReplyTo),
+		ReplyMarkup:    markup,
 	})
 	if err != nil {
 		return nil, h.internal(ctx, "send message", err)

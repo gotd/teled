@@ -274,7 +274,17 @@ func (h *Handler) messagesEditMessage(ctx context.Context, req *tg.MessagesEditM
 		return nil, tgerr.New(400, "ENTITY_BOUNDS_INVALID")
 	}
 
-	res, err := h.db.EditMessage(ctx, caller.ID, int64(req.ID), req.Message, entities)
+	markup, err := botMarkup(caller, req.ReplyMarkup)
+	if err != nil {
+		return nil, err
+	}
+
+	edit := teled.MessageEdit{Entities: entities, ReplyMarkup: markup}
+	if text, ok := req.GetMessage(); ok {
+		edit.Text = &text
+	}
+
+	res, err := h.db.EditMessage(ctx, caller.ID, int64(req.ID), edit)
 	if err != nil {
 		if errors.Is(err, teled.ErrMessageID) {
 			return nil, tgerr.New(400, "MESSAGE_ID_INVALID")

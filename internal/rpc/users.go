@@ -112,6 +112,15 @@ func (h *Handler) usersGetFullUser(ctx context.Context, id tg.InputUserClass) (*
 		}
 	}
 
+	if target.IsBot {
+		info, err := h.botInfo(ctx, target)
+		if err != nil {
+			return nil, h.internal(ctx, "bot info", err)
+		}
+
+		full.SetBotInfo(info)
+	}
+
 	full.SetFlags()
 
 	return &tg.UsersUserFull{

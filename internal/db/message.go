@@ -98,10 +98,10 @@ func (db *DB) SendMessage(ctx context.Context, out teled.Outgoing) (teled.SentMe
 
 	if err := tx.QueryRow(ctx,
 		`INSERT INTO messages (from_user_id, peer_user_id, text, random_id, media_file_id,
-		                       entities, reply_to_global_id, fwd_from_user_id, fwd_date)
-		 VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9) RETURNING global_id, date`,
+		                       entities, reply_to_global_id, fwd_from_user_id, fwd_date, reply_markup)
+		 VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10) RETURNING global_id, date`,
 		fromID, peerID, out.Text, out.RandomID, nullable(out.MediaFileID),
-		out.Entities, replyTo, fwdFrom, fwdDate,
+		out.Entities, replyTo, fwdFrom, fwdDate, out.ReplyMarkup,
 	).Scan(&sent.GlobalID, &sent.Date); err != nil {
 		return teled.SentMessage{}, errors.Wrap(err, "insert message")
 	}
@@ -186,7 +186,7 @@ func insertRef(ctx context.Context, tx pgx.Tx, userID, localID, globalID int64, 
 const messageSelect = `
 SELECT r.message_id, r.out, m.global_id, m.from_user_id, m.text, m.date, m.edit_date, m.random_id,
        CASE WHEN m.from_user_id = $1 THEN m.peer_user_id ELSE m.from_user_id END AS other,
-       m.entities, rr.message_id, m.fwd_from_user_id, m.fwd_date, r.pinned,
+       m.entities, rr.message_id, m.fwd_from_user_id, m.fwd_date, r.pinned, m.reply_markup,
        (SELECT jsonb_agg(jsonb_build_object(
                    'user_id', x.user_id, 'emoji', x.reaction, 'my', x.user_id = $1,
                    'date', floor(extract(epoch FROM x.date))::bigint)
@@ -236,7 +236,7 @@ func scanMessage(rows pgx.Rows) (teled.Message, error) {
 
 	if err := rows.Scan(
 		&m.LocalID, &m.Out, &m.GlobalID, &m.FromUserID, &m.Text, &m.Date, &editDate, &m.RandomID, &m.PeerUserID,
-		&m.Entities, &replyTo, &fwdFrom, &fwdDate, &m.Pinned, &reactions,
+		&m.Entities, &replyTo, &fwdFrom, &fwdDate, &m.Pinned, &m.ReplyMarkup, &reactions,
 		&fileID, &ownerID, &accessH, &objectKey, &size, &mime, &sha, &fileRef, &kind, &createdAt,
 	); err != nil {
 		return teled.Message{}, err

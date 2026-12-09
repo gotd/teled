@@ -219,11 +219,10 @@ type DB interface {
 	// query (case-insensitive substring), newest first, up to limit. An empty
 	// query returns nothing.
 	SearchMessages(ctx context.Context, self, peer int64, query string, limit int) ([]Message, error)
-	// EditMessage updates the text and entities (TL-encoded, nil to detect)
-	// of a message the caller sent, returning the data needed to emit edit
-	// updates to both participants. It returns ErrMessageID when the message
+	// EditMessage applies edit to a message the caller sent, returning the
+	// data needed to emit edit updates to both participants. It returns ErrMessageID when the message
 	// does not exist or the caller is not its sender.
-	EditMessage(ctx context.Context, self, localID int64, text string, entities []byte) (EditResult, error)
+	EditMessage(ctx context.Context, self, localID int64, edit MessageEdit) (EditResult, error)
 	// DeleteMessages marks the caller's messages (by local id) deleted, for
 	// both participants, and allocates a pts covering them to each.
 	DeleteMessages(ctx context.Context, self int64, localIDs []int64) (DeleteResult, error)
