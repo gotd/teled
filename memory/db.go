@@ -43,6 +43,7 @@ type DB struct {
 	tempKeys   map[[8]byte]memTempKey
 	phoneCodes map[string]memPhoneCode
 	drafts     map[int64]map[int64]teled.Draft   // userID -> peerID -> draft
+	folders    map[int64]map[int64]int           // userID -> peerID -> folder, absent for the main list
 	contacts   map[int64]map[int64]teled.Contact // ownerID -> contactID -> contact
 	botStates  map[int64]teled.BotFatherState
 	// botCommands is keyed by botID|scope|lang; a present (possibly empty) value
@@ -74,6 +75,13 @@ type memMessage struct {
 	fwdFrom     int64 // original sender of a forwarded message, 0 otherwise
 	fwdDate     time.Time
 	deleted     bool
+	reactions   map[int64]memReaction // user id -> reaction
+}
+
+// memReaction is one user's reaction to a message.
+type memReaction struct {
+	emoji string
+	date  time.Time
 }
 
 // memRef is one participant's view of a canonical message.
@@ -82,6 +90,7 @@ type memRef struct {
 	globalID int64
 	out      bool
 	unread   bool
+	pinned   bool
 }
 
 type memPhoneCode struct {
@@ -109,6 +118,7 @@ func NewDB() *DB {
 		tempKeys:    make(map[[8]byte]memTempKey),
 		phoneCodes:  make(map[string]memPhoneCode),
 		drafts:      make(map[int64]map[int64]teled.Draft),
+		folders:     make(map[int64]map[int64]int),
 		contacts:    make(map[int64]map[int64]teled.Contact),
 		botStates:   make(map[int64]teled.BotFatherState),
 		botCommands: make(map[string][]teled.BotCommand),
@@ -632,6 +642,14 @@ func (d *DB) SendMessage(_ context.Context, out teled.Outgoing) (teled.SentMessa
 		sent.RecipientLocalID, sent.RecipientPts = d.allocate(peerID)
 		d.putRef(peerID, &memRef{localID: sent.RecipientLocalID, globalID: m.globalID, out: false, unread: true})
 		d.logUpdate(peerID, sent.RecipientPts, 1, teled.UpdateNew, &gid, nil)
+
+		// An incoming message brings the chat back from the archive.
+		if d.folders[peerID][fromID] != teled.FolderMain {
+			delete(d.folders[peerID], fromID)
+			sent.RecipientFolderPts = d.allocatePts(peerID, 1)
+			d.logUpdate(peerID, sent.RecipientFolderPts, 1, teled.UpdateFolder, nil,
+				teled.EncodeFolders([]teled.FolderPeer{{PeerUserID: fromID, FolderID: teled.FolderMain}}))
+		}
 	}
 
 	return sent, nil
@@ -662,7 +680,24 @@ func (d *DB) message(self int64, r *memRef, m *memMessage) teled.Message {
 
 		FwdFromUserID: m.fwdFrom,
 		FwdDate:       m.fwdDate,
+
+		Pinned: r.pinned,
 	}
+
+	for userID, rc := range m.reactions {
+		msg.Reactions = append(msg.Reactions, teled.Reaction{
+			UserID: userID, Emoji: rc.emoji, Date: rc.date, My: userID == self,
+		})
+	}
+
+	sort.Slice(msg.Reactions, func(i, j int) bool {
+		a, b := msg.Reactions[i], msg.Reactions[j]
+		if !a.Date.Equal(b.Date) {
+			return a.Date.After(b.Date)
+		}
+
+		return a.UserID < b.UserID
+	})
 
 	if m.replyTo != 0 {
 		if rr, ok := d.refByGlobal(self, m.replyTo); ok {
@@ -980,10 +1015,147 @@ func (d *DB) DeleteMessages(_ context.Context, self int64, localIDs []int64) (te
 	return res, nil
 }
 
+// PinMessage pins (or unpins) the caller's message and, unless oneSide, the
+// other participant's copy, logging a pin update for each.
+func (d *DB) PinMessage(_ context.Context, self, localID int64, pinned, oneSide bool) (teled.PinResult, error) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+
+	r, ok := d.refs[self][localID]
+	if !ok {
+		return teled.PinResult{}, teled.ErrMessageID
+	}
+
+	m := d.messages[r.globalID]
+	if m == nil || m.deleted {
+		return teled.PinResult{}, teled.ErrMessageID
+	}
+
+	peer := other(self, m)
+	r.pinned = pinned
+	res := teled.PinResult{GlobalID: m.globalID, Pts: d.allocatePts(self, 1)}
+	d.logUpdate(self, res.Pts, 1, teled.UpdatePin, nil, teled.EncodePinned(peer, []int64{localID}, pinned))
+
+	if oneSide || peer == self {
+		return res, nil
+	}
+
+	if pr, ok := d.refByGlobal(peer, m.globalID); ok {
+		pr.pinned = pinned
+		pts := d.allocatePts(peer, 1)
+		d.logUpdate(peer, pts, 1, teled.UpdatePin, nil, teled.EncodePinned(self, []int64{pr.localID}, pinned))
+		res.Peers = append(res.Peers, teled.PeerPinned{UserID: peer, LocalID: pr.localID, Pts: pts})
+	}
+
+	return res, nil
+}
+
+// SetReaction sets (or, with an empty emoji, removes) the caller's reaction.
+func (d *DB) SetReaction(_ context.Context, self, localID int64, emoji string) (teled.ReactionResult, error) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+
+	r, ok := d.refs[self][localID]
+	if !ok {
+		return teled.ReactionResult{}, teled.ErrMessageID
+	}
+
+	m := d.messages[r.globalID]
+	if m == nil || m.deleted {
+		return teled.ReactionResult{}, teled.ErrMessageID
+	}
+
+	if emoji == "" {
+		delete(m.reactions, self)
+	} else {
+		if m.reactions == nil {
+			m.reactions = make(map[int64]memReaction)
+		}
+
+		m.reactions[self] = memReaction{emoji: emoji, date: time.Now()}
+	}
+
+	res := teled.ReactionResult{GlobalID: m.globalID, PeerUserID: other(self, m)}
+	if res.PeerUserID != self {
+		if pr, ok := d.refByGlobal(res.PeerUserID, m.globalID); ok {
+			res.PeerLocalID = pr.localID
+		}
+	}
+
+	return res, nil
+}
+
+// PinnedMessages returns the caller's pinned messages with peer, newest first.
+func (d *DB) PinnedMessages(_ context.Context, self, peer int64, limit int) ([]teled.Message, error) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+
+	var msgs []teled.Message
+
+	for _, r := range d.refs[self] {
+		m := d.messages[r.globalID]
+		if !r.pinned || m == nil || m.deleted || other(self, m) != peer {
+			continue
+		}
+
+		msgs = append(msgs, d.message(self, r, m))
+	}
+
+	sort.Slice(msgs, func(i, j int) bool { return msgs[i].LocalID > msgs[j].LocalID })
+
+	if limit > 0 && len(msgs) > limit {
+		msgs = msgs[:limit]
+	}
+
+	return msgs, nil
+}
+
 // --- dialogs -------------------------------------------------------------
 
-// GetDialogs returns the caller's conversations, newest activity first.
-func (d *DB) GetDialogs(_ context.Context, self int64, limit int) ([]teled.Dialog, error) {
+// EditPeerFolders moves the caller's dialogs between folders.
+func (d *DB) EditPeerFolders(_ context.Context, self int64, peers []teled.FolderPeer) (int, error) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+
+	if len(peers) == 0 {
+		return d.users[self].pts, nil
+	}
+
+	for _, p := range peers {
+		if p.FolderID == teled.FolderMain {
+			delete(d.folders[self], p.PeerUserID)
+			continue
+		}
+
+		if d.folders[self] == nil {
+			d.folders[self] = make(map[int64]int)
+		}
+
+		d.folders[self][p.PeerUserID] = p.FolderID
+	}
+
+	pts := d.allocatePts(self, len(peers))
+	d.logUpdate(self, pts, len(peers), teled.UpdateFolder, nil, teled.EncodeFolders(peers))
+
+	return pts, nil
+}
+
+// DialogFolders returns the folder of each dialog not in the main list.
+func (d *DB) DialogFolders(_ context.Context, self int64) (map[int64]int, error) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+
+	out := make(map[int64]int, len(d.folders[self]))
+	for peer, folder := range d.folders[self] {
+		out[peer] = folder
+	}
+
+	return out, nil
+}
+
+// GetDialogs returns the caller's conversations in a folder (or, with
+// AllFolders, in any), newest activity first.
+func (d *DB) GetDialogs(_ context.Context, self int64, folderID, limit int) ([]teled.Dialog, error) {
 	d.mu.Lock()
 	defer d.mu.Unlock()
 
@@ -1033,7 +1205,13 @@ func (d *DB) GetDialogs(_ context.Context, self int64, limit int) ([]teled.Dialo
 	}
 
 	dialogs := make([]teled.Dialog, 0, len(byPeer))
+
 	for _, dl := range byPeer {
+		dl.FolderID = d.folders[self][dl.PeerUserID]
+		if folderID != teled.AllFolders && dl.FolderID != folderID {
+			continue
+		}
+
 		dialogs = append(dialogs, *dl)
 	}
 

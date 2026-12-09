@@ -20,6 +20,16 @@ const (
 	UpdateDelete     = "delete"     // deleted messages; Extra carries local ids
 	UpdateReadInbox  = "readinbox"  // inbox read; Extra carries peer and max id
 	UpdateReadOutbox = "readoutbox" // a peer read the caller's messages; Extra carries peer and max id
+	UpdatePin        = "pin"        // messages pinned or unpinned; Extra carries peer, local ids and the state
+	UpdateFolder     = "folder"     // dialogs moved between folders; Extra carries the peers and their folders
+)
+
+// Dialog folders. Telegram has the main list and the archive.
+const (
+	FolderMain    = 0
+	FolderArchive = 1
+	// AllFolders asks GetDialogs for the dialogs of every folder.
+	AllFolders = -1
 )
 
 // ReadResult is the outcome of ReadHistory: the caller's own inbox read plus the
@@ -61,6 +71,52 @@ func DecodeRead(extra []byte) (peer, maxID int64) {
 	_ = json.Unmarshal(extra, &r)
 
 	return r.Peer, r.MaxID
+}
+
+// EncodePinned encodes a pin update (the conversation, the caller's local ids
+// and whether they are now pinned) into an UpdateLogEntry Extra payload.
+// DecodePinned is its inverse.
+func EncodePinned(peer int64, ids []int64, pinned bool) []byte {
+	b, _ := json.Marshal(pinExtra{Peer: peer, IDs: ids, Pinned: pinned})
+	return b
+}
+
+// DecodePinned extracts (peer, ids, pinned) from a pin log entry's Extra.
+func DecodePinned(extra []byte) (peer int64, ids []int64, pinned bool) {
+	var p pinExtra
+
+	_ = json.Unmarshal(extra, &p)
+
+	return p.Peer, p.IDs, p.Pinned
+}
+
+// pinExtra is the Extra payload for a pin update.
+type pinExtra struct {
+	Peer   int64   `json:"peer"`
+	IDs    []int64 `json:"ids"`
+	Pinned bool    `json:"pinned"`
+}
+
+// EncodeFolders encodes the dialogs of a folder update into an
+// UpdateLogEntry Extra payload. DecodeFolders is its inverse.
+func EncodeFolders(peers []FolderPeer) []byte {
+	b, _ := json.Marshal(folderExtra{Peers: peers})
+	return b
+}
+
+// DecodeFolders extracts the dialogs and their folders from a folder log
+// entry's Extra.
+func DecodeFolders(extra []byte) []FolderPeer {
+	var f folderExtra
+
+	_ = json.Unmarshal(extra, &f)
+
+	return f.Peers
+}
+
+// folderExtra is the Extra payload for a folder update.
+type folderExtra struct {
+	Peers []FolderPeer `json:"peers"`
 }
 
 // deleteExtra is the Extra payload for a delete update.
@@ -171,14 +227,33 @@ type DB interface {
 	// DeleteMessages marks the caller's messages (by local id) deleted, for
 	// both participants, and allocates a pts covering them to each.
 	DeleteMessages(ctx context.Context, self int64, localIDs []int64) (DeleteResult, error)
+	// PinMessage pins (or unpins) the caller's message by local id. Unless
+	// oneSide is set, the pin applies to the other participant's copy too. A
+	// pts is allocated and logged for everyone the pin applies to. It returns
+	// ErrMessageID when the caller has no such message.
+	PinMessage(ctx context.Context, self, localID int64, pinned, oneSide bool) (PinResult, error)
+	// PinnedMessages returns the caller's pinned messages with peer, newest
+	// first, up to limit.
+	PinnedMessages(ctx context.Context, self, peer int64, limit int) ([]Message, error)
+	// SetReaction sets the caller's reaction to their message (by local id),
+	// replacing any earlier one; an empty emoji removes it. It returns
+	// ErrMessageID when the caller has no such message.
+	SetReaction(ctx context.Context, self, localID int64, emoji string) (ReactionResult, error)
 	// MessageByGlobal returns the caller's view of a message by its canonical id.
 	MessageByGlobal(ctx context.Context, self, globalID int64) (Message, bool, error)
 	// MessageByLocal returns the caller's message by its local id, unless it
 	// was deleted.
 	MessageByLocal(ctx context.Context, self, localID int64) (Message, bool, error)
 
-	// GetDialogs returns the caller's conversations, newest activity first.
-	GetDialogs(ctx context.Context, self int64, limit int) ([]Dialog, error)
+	// GetDialogs returns the caller's conversations in a folder (or, with
+	// AllFolders, in any), newest activity first.
+	GetDialogs(ctx context.Context, self int64, folderID, limit int) ([]Dialog, error)
+	// EditPeerFolders moves the caller's dialogs between folders, allocating
+	// and logging one pts per dialog, and returns the last pts.
+	EditPeerFolders(ctx context.Context, self int64, peers []FolderPeer) (pts int, err error)
+	// DialogFolders returns the folder of each of the caller's dialogs that is
+	// not in the main list.
+	DialogFolders(ctx context.Context, self int64) (map[int64]int, error)
 
 	// SaveDraft stores (or, when text is blank, clears) the caller's draft for a
 	// peer and returns its date. A cleared draft returns a zero time.

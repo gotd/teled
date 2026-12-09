@@ -133,10 +133,6 @@ func (h *Handler) messagesGetDialogFilters(context.Context) (*tg.MessagesDialogF
 	return &tg.MessagesDialogFilters{Filters: []tg.DialogFilterClass{&tg.DialogFilterDefault{}}}, nil
 }
 
-func (h *Handler) messagesGetAvailableReactions(context.Context, int) (tg.MessagesAvailableReactionsClass, error) {
-	return &tg.MessagesAvailableReactions{Hash: 1337, Reactions: []tg.AvailableReaction{}}, nil
-}
-
 func (h *Handler) messagesGetStickerSet(context.Context, *tg.MessagesGetStickerSetRequest) (tg.MessagesStickerSetClass, error) {
 	return &tg.MessagesStickerSet{}, nil
 }

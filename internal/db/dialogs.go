@@ -9,29 +9,35 @@ import (
 	"github.com/gotd/teled"
 )
 
-// GetDialogs returns the caller's conversations, newest activity first.
-func (db *DB) GetDialogs(ctx context.Context, self int64, limit int) ([]teled.Dialog, error) {
+// GetDialogs returns the caller's conversations in a folder (or, with
+// AllFolders, in any), newest activity first.
+func (db *DB) GetDialogs(ctx context.Context, self int64, folderID, limit int) ([]teled.Dialog, error) {
 	q := `
-SELECT peer,
-       MAX(message_id) AS top,
-       COUNT(*) FILTER (WHERE unread AND NOT out) AS unread,
-       COALESCE(MAX(message_id) FILTER (WHERE NOT out AND NOT unread), 0) AS read_inbox,
-       COALESCE(MAX(message_id) FILTER (WHERE out AND peer_read), 0) AS read_outbox
+SELECT g.peer, g.top, g.unread, g.read_inbox, g.read_outbox, COALESCE(f.folder_id, 0)
 FROM (
-    SELECT r.message_id, r.out, r.unread,
-           CASE WHEN m.from_user_id = $1 THEN m.peer_user_id ELSE m.from_user_id END AS peer,
-           (pr.global_id IS NOT NULL AND NOT pr.unread) AS peer_read
-    FROM message_refs r
-    JOIN messages m ON m.global_id = r.global_id
-    LEFT JOIN message_refs pr ON pr.global_id = r.global_id AND NOT pr.out
-         AND pr.user_id = (CASE WHEN m.from_user_id = $1 THEN m.peer_user_id ELSE m.from_user_id END)
-    WHERE r.user_id = $1 AND NOT m.deleted
-) s
-GROUP BY peer
-ORDER BY top DESC
+    SELECT peer,
+           MAX(message_id) AS top,
+           COUNT(*) FILTER (WHERE unread AND NOT out) AS unread,
+           COALESCE(MAX(message_id) FILTER (WHERE NOT out AND NOT unread), 0) AS read_inbox,
+           COALESCE(MAX(message_id) FILTER (WHERE out AND peer_read), 0) AS read_outbox
+    FROM (
+        SELECT r.message_id, r.out, r.unread,
+               CASE WHEN m.from_user_id = $1 THEN m.peer_user_id ELSE m.from_user_id END AS peer,
+               (pr.global_id IS NOT NULL AND NOT pr.unread) AS peer_read
+        FROM message_refs r
+        JOIN messages m ON m.global_id = r.global_id
+        LEFT JOIN message_refs pr ON pr.global_id = r.global_id AND NOT pr.out
+             AND pr.user_id = (CASE WHEN m.from_user_id = $1 THEN m.peer_user_id ELSE m.from_user_id END)
+        WHERE r.user_id = $1 AND NOT m.deleted
+    ) s
+    GROUP BY peer
+) g
+LEFT JOIN dialog_folders f ON f.user_id = $1 AND f.peer_user_id = g.peer
+WHERE $2 < 0 OR COALESCE(f.folder_id, 0) = $2
+ORDER BY g.top DESC
 LIMIT ` + strconv.Itoa(limit)
 
-	rows, err := db.pool.Query(ctx, q, self)
+	rows, err := db.pool.Query(ctx, q, self, folderID)
 	if err != nil {
 		return nil, errors.Wrap(err, "query")
 	}
@@ -41,7 +47,9 @@ LIMIT ` + strconv.Itoa(limit)
 
 	for rows.Next() {
 		var d teled.Dialog
-		if err := rows.Scan(&d.PeerUserID, &d.TopMessageID, &d.UnreadCount, &d.ReadInboxMaxID, &d.ReadOutboxMaxID); err != nil {
+		if err := rows.Scan(
+			&d.PeerUserID, &d.TopMessageID, &d.UnreadCount, &d.ReadInboxMaxID, &d.ReadOutboxMaxID, &d.FolderID,
+		); err != nil {
 			return nil, errors.Wrap(err, "scan")
 		}
 
@@ -53,6 +61,82 @@ LIMIT ` + strconv.Itoa(limit)
 	}
 
 	return dialogs, nil
+}
+
+// EditPeerFolders moves the caller's dialogs between folders. The main list
+// is the absence of a row.
+func (db *DB) EditPeerFolders(ctx context.Context, self int64, peers []teled.FolderPeer) (int, error) {
+	if len(peers) == 0 {
+		st, err := db.GetState(ctx, self)
+		return st.Pts, err
+	}
+
+	tx, err := db.pool.Begin(ctx)
+	if err != nil {
+		return 0, errors.Wrap(err, "begin")
+	}
+
+	defer func() { _ = tx.Rollback(ctx) }()
+
+	for _, p := range peers {
+		if p.FolderID == teled.FolderMain {
+			_, err = tx.Exec(ctx, `DELETE FROM dialog_folders WHERE user_id = $1 AND peer_user_id = $2`, self, p.PeerUserID)
+		} else {
+			_, err = tx.Exec(ctx, `
+INSERT INTO dialog_folders (user_id, peer_user_id, folder_id) VALUES ($1, $2, $3)
+ON CONFLICT (user_id, peer_user_id) DO UPDATE SET folder_id = excluded.folder_id`,
+				self, p.PeerUserID, p.FolderID)
+		}
+
+		if err != nil {
+			return 0, errors.Wrap(err, "set folder")
+		}
+	}
+
+	pts, err := allocatePts(ctx, tx, self, len(peers))
+	if err != nil {
+		return 0, errors.Wrap(err, "allocate")
+	}
+
+	if err := logUpdate(ctx, tx, self, pts, len(peers), updFolder, nil, teled.EncodeFolders(peers)); err != nil {
+		return 0, errors.Wrap(err, "log folders")
+	}
+
+	if err := tx.Commit(ctx); err != nil {
+		return 0, errors.Wrap(err, "commit")
+	}
+
+	return pts, nil
+}
+
+// DialogFolders returns the folder of each dialog not in the main list.
+func (db *DB) DialogFolders(ctx context.Context, self int64) (map[int64]int, error) {
+	rows, err := db.pool.Query(ctx, `SELECT peer_user_id, folder_id FROM dialog_folders WHERE user_id = $1`, self)
+	if err != nil {
+		return nil, errors.Wrap(err, "query")
+	}
+	defer rows.Close()
+
+	out := map[int64]int{}
+
+	for rows.Next() {
+		var (
+			peer   int64
+			folder int
+		)
+
+		if err := rows.Scan(&peer, &folder); err != nil {
+			return nil, errors.Wrap(err, "scan")
+		}
+
+		out[peer] = folder
+	}
+
+	if err := rows.Err(); err != nil {
+		return nil, errors.Wrap(err, "rows")
+	}
+
+	return out, nil
 }
 
 // ReadHistory marks the caller's incoming messages from peer up to maxID as

@@ -25,9 +25,15 @@ func (h *Handler) messagesGetDialogs(ctx context.Context, req *tg.MessagesGetDia
 		limit = dialogsDefaultLimit
 	}
 
-	dialogs, err := h.db.GetDialogs(ctx, caller.ID, limit)
+	// Without folder_id the main list is meant, which is folder 0 too.
+	dialogs, err := h.db.GetDialogs(ctx, caller.ID, req.FolderID, limit)
 	if err != nil {
 		return nil, h.internal(ctx, "get dialogs", err)
+	}
+
+	folders, err := h.db.DialogFolders(ctx, caller.ID)
+	if err != nil {
+		return nil, h.internal(ctx, "dialog folders", err)
 	}
 
 	drafts, err := h.db.Drafts(ctx, caller.ID)
@@ -74,6 +80,7 @@ func (h *Handler) messagesGetDialogs(ctx context.Context, req *tg.MessagesGetDia
 			ReadInboxMaxID:  int(dl.ReadInboxMaxID),
 			ReadOutboxMaxID: int(dl.ReadOutboxMaxID),
 			UnreadCount:     dl.UnreadCount,
+			FolderID:        dl.FolderID,
 		}
 
 		if dr, ok := draftByPeer[dl.PeerUserID]; ok {
@@ -89,7 +96,7 @@ func (h *Handler) messagesGetDialogs(ctx context.Context, req *tg.MessagesGetDia
 	draftOnly := make([]tg.DialogClass, 0)
 
 	for _, dr := range drafts {
-		if seen[dr.PeerUserID] {
+		if seen[dr.PeerUserID] || folders[dr.PeerUserID] != req.FolderID {
 			continue
 		}
 
@@ -104,7 +111,7 @@ func (h *Handler) messagesGetDialogs(ctx context.Context, req *tg.MessagesGetDia
 
 		users = append(users, h.tgUser(*peer, false))
 
-		d := &tg.Dialog{Peer: &tg.PeerUser{UserID: dr.PeerUserID}, Draft: draftMessage(dr)}
+		d := &tg.Dialog{Peer: &tg.PeerUser{UserID: dr.PeerUserID}, Draft: draftMessage(dr), FolderID: req.FolderID}
 		d.SetFlags()
 		draftOnly = append(draftOnly, d)
 	}
@@ -124,9 +131,14 @@ func (h *Handler) messagesGetPeerDialogs(ctx context.Context, peers []tg.InputDi
 		return nil, err
 	}
 
-	dialogs, err := h.db.GetDialogs(ctx, caller.ID, dialogsDefaultLimit)
+	dialogs, err := h.db.GetDialogs(ctx, caller.ID, teled.AllFolders, dialogsDefaultLimit)
 	if err != nil {
 		return nil, h.internal(ctx, "get dialogs", err)
+	}
+
+	folders, err := h.db.DialogFolders(ctx, caller.ID)
+	if err != nil {
+		return nil, h.internal(ctx, "dialog folders", err)
 	}
 
 	byPeer := make(map[int64]teled.Dialog, len(dialogs))
@@ -172,6 +184,7 @@ func (h *Handler) messagesGetPeerDialogs(ctx context.Context, peers []tg.InputDi
 			ReadInboxMaxID:  int(dl.ReadInboxMaxID),
 			ReadOutboxMaxID: int(dl.ReadOutboxMaxID),
 			UnreadCount:     dl.UnreadCount,
+			FolderID:        folders[peer.ID],
 		}
 
 		if dr, ok := draftByPeer[peer.ID]; ok {

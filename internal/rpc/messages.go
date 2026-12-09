@@ -142,9 +142,16 @@ func (h *Handler) deliver(ctx context.Context, from, peer teled.User, sent teled
 		}
 	}
 
-	h.push(ctx, peer.ID, users, int(sent.Date.Unix()),
-		&tg.UpdateNewMessage{Message: incoming, Pts: sent.RecipientPts, PtsCount: 1},
-	)
+	updates := []tg.UpdateClass{&tg.UpdateNewMessage{Message: incoming, Pts: sent.RecipientPts, PtsCount: 1}}
+
+	// The message took the chat out of the recipient's archive.
+	if sent.RecipientFolderPts != 0 {
+		updates = append(updates, folderUpdate(
+			[]teled.FolderPeer{{PeerUserID: from.ID, FolderID: teled.FolderMain}}, sent.RecipientFolderPts, 1,
+		))
+	}
+
+	h.push(ctx, peer.ID, users, int(sent.Date.Unix()), updates...)
 }
 
 // messagesGetHistory returns the conversation with a peer, newest first.
@@ -260,7 +267,8 @@ func (h *Handler) messagesGetSavedHistory(ctx context.Context, req *tg.MessagesG
 }
 
 // messagesSearch searches the caller's conversation with a peer for messages
-// whose text matches the query.
+// whose text matches the query. inputMessagesFilterPinned lists the caller's
+// pinned messages instead, newest first.
 func (h *Handler) messagesSearch(ctx context.Context, req *tg.MessagesSearchRequest) (tg.MessagesMessagesClass, error) {
 	caller, err := h.requireCaller(ctx)
 	if err != nil {
@@ -277,7 +285,14 @@ func (h *Handler) messagesSearch(ctx context.Context, req *tg.MessagesSearchRequ
 		limit = historyDefaultLimit
 	}
 
-	msgs, err := h.db.SearchMessages(ctx, caller.ID, peer.ID, req.Q, limit)
+	var msgs []teled.Message
+
+	if _, ok := req.Filter.(*tg.InputMessagesFilterPinned); ok {
+		msgs, err = h.searchPinned(ctx, caller.ID, peer.ID, req.Q, limit)
+	} else {
+		msgs, err = h.db.SearchMessages(ctx, caller.ID, peer.ID, req.Q, limit)
+	}
+
 	if err != nil {
 		return nil, h.internal(ctx, "search messages", err)
 	}
@@ -309,7 +324,7 @@ func (h *Handler) messagesSearchGlobal(
 		limit = historyDefaultLimit
 	}
 
-	dialogs, err := h.db.GetDialogs(ctx, caller.ID, dialogsDefaultLimit)
+	dialogs, err := h.db.GetDialogs(ctx, caller.ID, teled.AllFolders, dialogsDefaultLimit)
 	if err != nil {
 		return nil, h.internal(ctx, "search dialogs", err)
 	}

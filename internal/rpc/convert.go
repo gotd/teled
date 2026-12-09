@@ -143,6 +143,7 @@ func dmMessage(m teled.Message) *tg.Message {
 		PeerID:  &tg.PeerUser{UserID: m.PeerUserID},
 		Message: m.Text,
 		Date:    int(m.Date.Unix()),
+		Pinned:  m.Pinned,
 	}
 	if !m.EditDate.IsZero() {
 		msg.EditDate = int(m.EditDate.Unix())
@@ -165,6 +166,10 @@ func dmMessage(m teled.Message) *tg.Message {
 		}
 		fwd.SetFlags()
 		msg.SetFwdFrom(fwd)
+	}
+
+	if len(m.Reactions) > 0 {
+		msg.SetReactions(messageReactions(m.Reactions))
 	}
 
 	ents := decodeEntities(m.Entities)

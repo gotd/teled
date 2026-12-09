@@ -24,6 +24,27 @@ type Message struct {
 
 	FwdFromUserID int64     // original sender of a forwarded message, 0 otherwise
 	FwdDate       time.Time // original send time of a forwarded message
+
+	Pinned bool // pinned by (or for) the viewer
+	// Reactions are the participants' reactions, newest first.
+	Reactions []Reaction
+}
+
+// Reaction is one user's reaction to a message. A user has at most one
+// reaction per message.
+type Reaction struct {
+	UserID int64
+	Emoji  string
+	Date   time.Time
+	My     bool // the reaction is the viewer's own
+}
+
+// ReactionResult is the outcome of setting a reaction: the message as each
+// participant knows it.
+type ReactionResult struct {
+	GlobalID    int64
+	PeerUserID  int64
+	PeerLocalID int64 // 0 when the peer has no copy (self-chat)
 }
 
 // Outgoing is a DM to persist.
@@ -48,6 +69,13 @@ type Dialog struct {
 	ReadOutboxMaxID int64 // max of the owner's outgoing ids the peer has read
 	UnreadCount     int
 	Draft           *Draft // unsent draft for this conversation, nil when none
+	FolderID        int    // FolderMain or FolderArchive
+}
+
+// FolderPeer is a dialog with the folder it is in.
+type FolderPeer struct {
+	PeerUserID int64 `json:"peer"`
+	FolderID   int   `json:"folder"`
 }
 
 // Draft is a saved, unsent message for a conversation.
@@ -67,6 +95,22 @@ type EditResult struct {
 	PeerPts     int
 	Date        time.Time
 	EditDate    time.Time
+}
+
+// PinResult is the outcome of pinning or unpinning a message.
+type PinResult struct {
+	GlobalID int64
+	Pts      int // the caller's pts for the pin
+	// Peers are the other participants the pin applies to, with their own
+	// local id of the message; empty for a one-sided pin or a self-chat.
+	Peers []PeerPinned
+}
+
+// PeerPinned is the part of a pin seen by another participant.
+type PeerPinned struct {
+	UserID  int64
+	LocalID int64
+	Pts     int
 }
 
 // DeleteResult is the outcome of deleting messages.
@@ -98,4 +142,8 @@ type SentMessage struct {
 	RecipientLocalID int64
 	RecipientPts     int
 	SelfChat         bool // true when sender == peer (no separate recipient copy)
+	// RecipientFolderPts is the recipient's pts for taking the chat out of
+	// their archive, which an incoming message does; 0 when it was not
+	// archived.
+	RecipientFolderPts int
 }
