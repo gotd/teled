@@ -95,6 +95,7 @@ type memMessage struct {
 	replyMarkup []byte // bot keyboard, TL-encoded; nil for none
 	deleted     bool
 	reactions   map[int64]memReaction // user id -> reaction
+	poll        *memPoll              // nil for none
 }
 
 // memReaction is one user's reaction to a message.
@@ -642,6 +643,7 @@ func (d *DB) SendMessage(_ context.Context, out teled.Outgoing) (teled.SentMessa
 		fwdDate:     out.FwdDate,
 		replyMarkup: out.ReplyMarkup,
 		action:      out.Action,
+		poll:        newPoll(out.Poll),
 	}
 
 	recipients := []int64{out.PeerID}
@@ -778,6 +780,10 @@ func (d *DB) message(self int64, r *memRef, m *memMessage) teled.Message {
 		if rr, ok := d.refByGlobal(self, m.replyTo); ok {
 			msg.ReplyToLocalID = rr.localID
 		}
+	}
+
+	if m.poll != nil {
+		msg.Poll = m.poll.view(self)
 	}
 
 	if m.mediaFileID != 0 {

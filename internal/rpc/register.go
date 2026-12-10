@@ -41,6 +41,8 @@ func (h *Handler) register(d *tg.ServerDispatcher) {
 	d.OnMessagesGetReplies(h.messagesGetReplies)
 	d.OnMessagesReadDiscussion(h.messagesReadDiscussion)
 	d.OnMessagesGetDiscussionMessage(h.messagesGetDiscussionMessage)
+	d.OnMessagesSendVote(h.messagesSendVote)
+	d.OnMessagesGetPollResults(h.messagesGetPollResults)
 	d.OnChannelsSetDiscussionGroup(h.channelsSetDiscussionGroup)
 	d.OnChannelsGetGroupsForDiscussion(h.channelsGetGroupsForDiscussion)
 

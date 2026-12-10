@@ -128,6 +128,10 @@ func (db *DB) SendMessage(ctx context.Context, out teled.Outgoing) (teled.SentMe
 		return teled.SentMessage{}, errors.Wrap(err, "insert message")
 	}
 
+	if err := insertPoll(ctx, tx, sent.GlobalID, out.Poll); err != nil {
+		return teled.SentMessage{}, err
+	}
+
 	sent.SenderLocalID, sent.SenderPts, err = allocate(ctx, tx, fromID)
 	if err != nil {
 		return teled.SentMessage{}, errors.Wrap(err, "allocate sender")
@@ -261,6 +265,13 @@ SELECT r.message_id, r.out, m.global_id, m.from_user_id, m.text, m.date, m.edit_
                    'date', floor(extract(epoch FROM x.date))::bigint)
                ORDER BY x.date DESC, x.user_id)
         FROM message_reactions x WHERE x.global_id = m.global_id) AS reactions,
+       (SELECT p.poll || jsonb_build_object('closed', p.closed, 'votes', COALESCE((
+                   SELECT jsonb_agg(jsonb_build_object(
+                              'user_id', v.user_id, 'option', v.option, 'my', v.user_id = $1,
+                              'date', floor(extract(epoch FROM v.date))::bigint)
+                          ORDER BY v.date DESC, v.user_id, v.option)
+                   FROM poll_votes v WHERE v.global_id = p.global_id), '[]'::jsonb))
+        FROM polls p WHERE p.global_id = m.global_id) AS poll,
        f.id, f.owner_user_id, f.access_hash, f.object_key, f.size, f.mime, f.sha256, f.file_reference, f.kind, f.created_at
 FROM message_refs r
 JOIN messages m ON m.global_id = r.global_id
@@ -291,6 +302,8 @@ func scanMessage(rows pgx.Rows) (teled.Message, error) {
 		fwdDate  *time.Time
 		// reactions is a JSON array of reactionRow, NULL when none.
 		reactions []byte
+		// poll is a pollRow, NULL when none.
+		poll []byte
 		// Nullable media columns: a LEFT JOIN miss yields all NULLs.
 		fileID    *int64
 		ownerID   *int64
@@ -307,7 +320,7 @@ func scanMessage(rows pgx.Rows) (teled.Message, error) {
 	if err := rows.Scan(
 		&m.LocalID, &m.Out, &m.GlobalID, &m.FromUserID, &m.Text, &m.Date, &editDate, &m.RandomID, &m.Peer,
 		&m.Entities, &replyTo, &fwdFrom, &fwdDate, &m.Pinned, &m.ReplyMarkup, &m.Action, &m.TopicID,
-		&m.FwdFromChannelID, &m.FwdChannelPost, &reactions,
+		&m.FwdFromChannelID, &m.FwdChannelPost, &reactions, &poll,
 		&fileID, &ownerID, &accessH, &objectKey, &size, &mime, &sha, &fileRef, &kind, &createdAt,
 	); err != nil {
 		return teled.Message{}, err
@@ -328,6 +341,15 @@ func scanMessage(rows pgx.Rows) (teled.Message, error) {
 				UserID: r.UserID, Emoji: r.Emoji, Date: time.Unix(r.Date, 0), My: r.My,
 			})
 		}
+	}
+
+	if len(poll) > 0 {
+		var row pollRow
+		if err := json.Unmarshal(poll, &row); err != nil {
+			return teled.Message{}, errors.Wrap(err, "poll")
+		}
+
+		m.Poll = row.poll()
 	}
 
 	m.ReplyToLocalID = deref(replyTo)

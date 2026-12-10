@@ -295,6 +295,14 @@ type DB interface {
 	// PinChannelMessage pins or unpins a message for every member and logs
 	// it; ErrMessageID when the message does not exist.
 	PinChannelMessage(ctx context.Context, channelID, id int64, pinned bool) (ChannelChange, error)
+	// Vote replaces userID's votes in the poll of a message (by global id),
+	// none retracting them; ErrPollClosed when the poll is closed. It
+	// returns the other users holding a copy of a message of a private chat
+	// or a group, none for a channel.
+	Vote(ctx context.Context, globalID, userID int64, options []int) ([]int64, error)
+	// ClosePoll closes the poll of a message, returning the other holders
+	// as Vote does.
+	ClosePoll(ctx context.Context, globalID, userID int64) ([]int64, error)
 	// SetChannelReaction sets (or, with an empty emoji, removes) a member's
 	// reaction; ErrMessageID when the message does not exist.
 	SetChannelReaction(ctx context.Context, channelID, id, userID int64, emoji string) error

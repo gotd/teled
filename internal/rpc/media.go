@@ -63,10 +63,6 @@ func (h *Handler) messagesSendMedia(ctx context.Context, req *tg.MessagesSendMed
 		return nil, err
 	}
 
-	if err := h.requireStore(); err != nil {
-		return nil, err
-	}
-
 	peer, err := h.resolvePeer(ctx, caller, req.Peer)
 	if err != nil {
 		return nil, err
@@ -76,6 +72,14 @@ func (h *Handler) messagesSendMedia(ctx context.Context, req *tg.MessagesSendMed
 		if err := peer.writable(); err != nil {
 			return nil, err
 		}
+	}
+
+	if poll, ok := req.Media.(*tg.InputMediaPoll); ok {
+		return h.sendPoll(ctx, caller, peer, req, poll)
+	}
+
+	if err := h.requireStore(); err != nil {
+		return nil, err
 	}
 
 	fileID, ok := uploadedFileID(req.Media)
